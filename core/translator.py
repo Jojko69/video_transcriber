@@ -1,0 +1,300 @@
+"""
+Tłumaczenie tekstu za pomocą modelu Meta NLLB-200 (No Language Left Behind).
+
+Model: facebook/nllb-200-distilled-600M (~1.2 GB na dysku, ~2 GB VRAM)
+
+Obsługuje dowolną parę języków spośród 200+ dostępnych w modelu.
+Język źródłowy jest wykrywany automatycznie przez Whisper i przekazywany
+do tego modułu jako kod NLLB (np. "eng_Latn", "pol_Latn").
+"""
+import gc
+from typing import Callable
+
+MODEL_NAME  = "facebook/nllb-200-distilled-600M"
+MAX_TOKENS  = 512
+BATCH_SIZE  = 16
+
+# Mapowanie kodów ISO 639-1 (Whisper) → kody NLLB-200
+# Używane gdy Whisper auto-wykryje język i trzeba dopasować go do NLLB
+WHISPER_TO_NLLB: dict[str, str] = {
+    "en": "eng_Latn",
+    "pl": "pol_Latn",
+    "de": "deu_Latn",
+    "fr": "fra_Latn",
+    "es": "spa_Latn",
+    "uk": "ukr_Cyrl",
+    "ru": "rus_Cyrl",
+    "ja": "jpn_Jpan",
+    "zh": "zho_Hans",
+    "it": "ita_Latn",
+    "nl": "nld_Latn",
+    "cs": "ces_Latn",
+    "hu": "hun_Latn",
+    "ar": "arb_Arab",
+    "ko": "kor_Hang",
+    "sv": "swe_Latn",
+    "pt": "por_Latn",
+    "tr": "tur_Latn",
+    "ro": "ron_Latn",
+    "fi": "fin_Latn",
+    "da": "dan_Latn",
+    "no": "nob_Latn",
+    "sk": "slk_Latn",
+    "bg": "bul_Cyrl",
+    "hr": "hrv_Latn",
+    "sr": "srp_Cyrl",
+    "he": "heb_Hebr",
+    "hi": "hin_Deva",
+    "th": "tha_Thai",
+    "vi": "vie_Latn",
+    "id": "ind_Latn",
+}
+
+
+def whisper_lang_to_nllb(whisper_code: str) -> str:
+    """
+    Konwertuje kod języka Whisper (ISO 639-1) na kod NLLB-200.
+    Jeśli kod nie jest znany, zwraca angielski jako fallback z ostrzeżeniem.
+    """
+    nllb = WHISPER_TO_NLLB.get(whisper_code)
+    if nllb is None:
+        # Nieznany język — Whisper może zwrócić kody których nie ma w tabeli
+        print(f"Ostrzeżenie: nieznany kod języka Whisper '{whisper_code}', "
+              f"używam 'eng_Latn' jako fallback")
+        return "eng_Latn"
+    return nllb
+
+
+class Translator:
+    """
+    Tłumacz tekstu oparty na modelu NLLB-200.
+
+    Args:
+        source_lang:  Kod NLLB języka źródłowego (np. "eng_Latn").
+        target_lang:  Kod NLLB języka docelowego (np. "pol_Latn").
+        log_callback: Opcjonalna funkcja logowania.
+    """
+
+    def __init__(
+        self,
+        source_lang: str,
+        target_lang: str,
+        device: str = "auto",
+        log_callback: Callable[[str], None] | None = None,
+    ) -> None:
+        self._source_lang    = source_lang
+        self._target_lang    = target_lang
+        self._requested_dev  = device
+        self._log = log_callback or (lambda msg: None)
+        self._model = None
+        self._tokenizer = None
+        self._device = "cpu"
+        self._load()
+
+    # ─────────────────────────── ładowanie ───────────────────────────────────
+
+    def _load(self) -> None:
+        # Sprawdź dostępność wymaganych bibliotek przed próbą załadowania
+        missing = []
+        try:
+            import transformers  # noqa: F401
+        except ImportError:
+            missing.append("transformers")
+        try:
+            import sentencepiece  # noqa: F401
+        except ImportError:
+            missing.append("sentencepiece")
+
+        if missing:
+            raise RuntimeError(
+                f"Brak wymaganych bibliotek: {', '.join(missing)}\n"
+                f"Zainstaluj: pip install {' '.join(missing)}"
+            )
+
+        try:
+            import torch
+            from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+        except ImportError as exc:
+            raise RuntimeError(f"Błąd importu: {exc}") from exc
+
+        self._log(f"Ładowanie tokenizera NLLB-200…")
+        try:
+            self._tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+        except OSError as e:
+            raise RuntimeError(
+                f"Nie można załadować modelu NLLB-200 — model nie jest pobrany.\n"
+                f"Kliknij 'Pobierz modele' przy aktywnym internecie.\n"
+                f"Szczegóły: {e}"
+            ) from e
+
+        # Ustaw język źródłowy w tokenizatorze
+        self._tokenizer.src_lang = self._source_lang
+        self._log(f"Tłumaczenie: {self._source_lang} → {self._target_lang}")
+
+        # ── Ustal urządzenie ──────────────────────────────────────────────
+        use_cuda = False
+        cuda_device = "cuda"
+
+        if self._requested_dev == "cpu":
+            self._log("Ładowanie NLLB-200 na CPU (wybrane ręcznie)…")
+        elif torch.cuda.is_available():
+            use_cuda = True
+            if self._requested_dev.startswith("cuda"):
+                cuda_device = self._requested_dev
+            # else: "auto" → weź pierwsze GPU
+            props = torch.cuda.get_device_properties(
+                int(cuda_device.split(":")[-1]) if ":" in cuda_device else 0
+            )
+            vram_gb = props.total_memory / (1024 ** 3)
+            self._log(f"Ładowanie NLLB-200 na GPU: {props.name} ({vram_gb:.1f} GB, FP16)…")
+        else:
+            self._log("CUDA niedostępne — ładuję NLLB-200 na CPU…")
+
+        # ── Załaduj model ─────────────────────────────────────────────────
+        # use_safetensors=True — ładuje .safetensors zamiast pytorch_model.bin,
+        # co omija wymóg torch ≥ 2.6 z CVE-2025-32434
+        load_kwargs = {"use_safetensors": True, "low_cpu_mem_usage": True}
+
+        if use_cuda:
+            try:
+                try:
+                    # device_map="auto" (wymaga accelerate) — najwygodniejsze
+                    self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                        MODEL_NAME,
+                        torch_dtype=torch.float16,
+                        device_map="auto",
+                        **load_kwargs,
+                    )
+                except (ImportError, ValueError):
+                    # Fallback: ręczne przeniesienie na GPU
+                    self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                        MODEL_NAME,
+                        torch_dtype=torch.float16,
+                        **load_kwargs,
+                    ).to(cuda_device)
+                self._device = cuda_device
+                idx = int(cuda_device.split(":")[-1]) if ":" in cuda_device else 0
+                vram_used = torch.cuda.memory_allocated(idx) / (1024 ** 3)
+                self._log(f"NLLB gotowy na GPU (VRAM zajęte: {vram_used:.1f} GB)")
+            except RuntimeError as e:
+                if "out of memory" in str(e).lower():
+                    self._log("⚠ VRAM niewystarczający — przełączam NLLB na CPU…")
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                        MODEL_NAME, **load_kwargs
+                    )
+                    self._device = "cpu"
+                else:
+                    raise
+        else:
+            self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                MODEL_NAME, **load_kwargs
+            )
+            self._device = "cpu"
+
+        self._log(f"Model NLLB gotowy ({self._device.upper()})")
+
+    # ─────────────────────────── tłumaczenie ─────────────────────────────────
+
+    def translate_batch(self, texts: list[str]) -> list[str]:
+        """
+        Tłumaczy listę tekstów partiami po BATCH_SIZE elementów.
+        Puste fragmenty są zwracane bez zmian.
+        """
+        import torch
+
+        results = list(texts)  # kopia — domyślnie oryginały (fallback)
+
+        for batch_start in range(0, len(texts), BATCH_SIZE):
+            batch_raw = texts[batch_start : batch_start + BATCH_SIZE]
+
+            # Wyfiltruj niepuste (indeks lokalny w partii, tekst)
+            to_translate = [
+                (i, t) for i, t in enumerate(batch_raw)
+                if t and len(t.strip()) >= 2
+            ]
+            if not to_translate:
+                continue
+
+            local_indices, raw_texts = zip(*to_translate)
+
+            try:
+                translated = self._run_model(list(raw_texts))
+                for li, tr in zip(local_indices, translated):
+                    results[batch_start + li] = tr
+
+            except Exception as exc:
+                # Fallback partii: tłumacz tekst po tekście
+                self._log(f"Ostrzeżenie: błąd partii ({exc}), próbuję pojedynczo…")
+                for li, raw in zip(local_indices, raw_texts):
+                    try:
+                        single = self._run_model([raw])
+                        results[batch_start + li] = single[0]
+                    except Exception:
+                        pass  # zostaw oryginał
+
+        return results
+
+    def _run_model(self, texts: list[str]) -> list[str]:
+        """Niskopoziomowe wywołanie modelu dla niepustej listy tekstów."""
+        import torch
+
+        # Upewnij się, że tokenizer używa właściwego języka źródłowego
+        self._tokenizer.src_lang = self._source_lang
+
+        inputs = self._tokenizer(
+            texts,
+            return_tensors="pt",
+            padding=True,
+            truncation=True,
+            max_length=MAX_TOKENS,
+        )
+
+        if self._device == "cuda":
+            inputs = {k: v.cuda() for k, v in inputs.items()}
+
+        target_id = self._get_target_token_id()
+
+        with torch.no_grad():
+            output_tokens = self._model.generate(
+                **inputs,
+                forced_bos_token_id=target_id,
+                max_length=MAX_TOKENS,
+                num_beams=4,
+                early_stopping=True,
+            )
+
+        return self._tokenizer.batch_decode(output_tokens, skip_special_tokens=True)
+
+    def _get_target_token_id(self) -> int:
+        """Pobiera ID tokenu BOS dla języka docelowego (kompatybilne z obiema wersjami API)."""
+        # transformers >= 4.30
+        if hasattr(self._tokenizer, "lang_code_to_id"):
+            if self._target_lang in self._tokenizer.lang_code_to_id:
+                return self._tokenizer.lang_code_to_id[self._target_lang]
+
+        # Fallback — działa zawsze
+        token_id = self._tokenizer.convert_tokens_to_ids(self._target_lang)
+        if token_id == self._tokenizer.unk_token_id:
+            raise ValueError(
+                f"Nieznany kod języka NLLB: '{self._target_lang}'.\n"
+                "Sprawdź listę: https://github.com/facebookresearch/flores"
+            )
+        return token_id
+
+    # ─────────────────────────── zwalnianie ──────────────────────────────────
+
+    def unload(self) -> None:
+        """Zwalnia model z VRAM/RAM po zakończeniu tłumaczenia."""
+        try:
+            import torch
+            del self._model
+            del self._tokenizer
+            self._model = None
+            self._tokenizer = None
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass

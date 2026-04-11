@@ -1,0 +1,35 @@
+# Środowiska wirtualne
+venv312/
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# Tymczasowe pliki audio (ekstrakcja)
+vt_audio_*.wav
+
+# Modele AI — pobierane automatycznie, nie commitujemy (gigabajty)
+# ~/.cache/whisper/
+# ~/.cache/huggingface/
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+
+# System
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Logi
+*.log

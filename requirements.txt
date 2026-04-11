@@ -1,0 +1,19 @@
+# ── Transkrypcja ──────────────────────────────────────────────────────────────
+openai-whisper>=20231117
+# PyTorch — zainstaluj ręcznie z https://pytorch.org z obsługą CUDA:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+torch>=2.1.0
+torchaudio>=2.1.0
+
+# ── Tłumaczenie (NLLB-200) ────────────────────────────────────────────────────
+transformers>=4.36.0
+sentencepiece>=0.1.99
+sacremoses>=0.0.53
+accelerate>=0.24.0
+
+# ── GUI ───────────────────────────────────────────────────────────────────────
+PyQt6>=6.6.0
+pyqtdarktheme>=2.1.0
+
+# ── Narzędzia ─────────────────────────────────────────────────────────────────
+numpy>=1.24.0
