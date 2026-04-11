@@ -21,6 +21,41 @@ from core.exporter import export_srt, export_txt
 
 TRANSLATION_BATCH = 24
 
+# Skrócone kody języków do użycia w nazwach plików (NLLB → ISO 639-1)
+NLLB_TO_SHORT: dict[str, str] = {
+    "eng_Latn": "en",
+    "pol_Latn": "pl",
+    "deu_Latn": "de",
+    "fra_Latn": "fr",
+    "spa_Latn": "es",
+    "ukr_Cyrl": "uk",
+    "rus_Cyrl": "ru",
+    "jpn_Jpan": "ja",
+    "zho_Hans": "zh",
+    "ita_Latn": "it",
+    "nld_Latn": "nl",
+    "ces_Latn": "cs",
+    "hun_Latn": "hu",
+    "arb_Arab": "ar",
+    "kor_Hang": "ko",
+    "swe_Latn": "sv",
+    "por_Latn": "pt",
+    "tur_Latn": "tr",
+    "ron_Latn": "ro",
+    "fin_Latn": "fi",
+    "dan_Latn": "da",
+    "nob_Latn": "no",
+    "slk_Latn": "sk",
+    "bul_Cyrl": "bg",
+    "hrv_Latn": "hr",
+    "srp_Cyrl": "sr",
+    "heb_Hebr": "he",
+    "hin_Deva": "hi",
+    "tha_Thai": "th",
+    "vie_Latn": "vi",
+    "ind_Latn": "id",
+}
+
 
 class TranscriptionWorker(QThread):
     """
@@ -96,6 +131,9 @@ class TranscriptionWorker(QThread):
             nllb_source = whisper_lang_to_nllb(detected_lang)
             self._log(f"Język źródłowy (NLLB): {nllb_source} → {self._target_lang}")
 
+            # Zachowaj oryginalne segmenty przed tłumaczeniem
+            original_segments = [dict(s) for s in segments]
+
             # ── KROK 3: Tłumaczenie ───────────────────────────────────────
             translator = Translator(
                 source_lang  = nllb_source,
@@ -111,8 +149,11 @@ class TranscriptionWorker(QThread):
                 return
 
             # ── KROK 4: Eksport ───────────────────────────────────────────
-            self._emit(95, "Zapis pliku wyjściowego…")
-            output_files = self._export(translated_segments)
+            self._emit(95, "Zapis plików wyjściowych…")
+            output_files = self._export(
+                original_segments, original_lang=detected_lang,
+                translated_segments=translated_segments, target_lang=self._target_lang,
+            )
             self.finished_signal.emit(output_files)
 
         except Exception as exc:
@@ -152,19 +193,34 @@ class TranscriptionWorker(QThread):
 
         return result
 
-    def _export(self, segments: list[dict]) -> list[str]:
-        stem  = Path(self._video_path).stem
-        files = []
-        if "srt" in self._formats:
-            p = str(Path(self._output_dir) / f"{stem}.srt")
-            export_srt(segments, p)
-            self._log(f"Zapisano: {p}")
-            files.append(p)
-        if "txt" in self._formats:
-            p = str(Path(self._output_dir) / f"{stem}.txt")
-            export_txt(segments, p)
-            self._log(f"Zapisano: {p}")
-            files.append(p)
+    def _export(
+        self,
+        original_segments:   list[dict],
+        original_lang:       str,          # ISO 639-1, np. "en"
+        translated_segments: list[dict],
+        target_lang:         str,          # NLLB kod, np. "pol_Latn"
+    ) -> list[str]:
+        stem     = Path(self._video_path).stem
+        out_dir  = Path(self._output_dir)
+        tgt_short = NLLB_TO_SHORT.get(target_lang, target_lang.split("_")[0])
+        files: list[str] = []
+
+        for fmt, export_fn in [("srt", export_srt), ("txt", export_txt)]:
+            if fmt not in self._formats:
+                continue
+
+            # Plik oryginalny z sufiksem języka źródłowego
+            p_orig = str(out_dir / f"{stem}_{original_lang}.{fmt}")
+            export_fn(original_segments, p_orig)
+            self._log(f"Zapisano oryginał: {p_orig}")
+            files.append(p_orig)
+
+            # Plik przetłumaczony z sufiksem języka docelowego
+            p_tran = str(out_dir / f"{stem}_{tgt_short}.{fmt}")
+            export_fn(translated_segments, p_tran)
+            self._log(f"Zapisano tłumaczenie: {p_tran}")
+            files.append(p_tran)
+
         return files
 
     def _on_transcription_progress(self, current: int, total: int) -> None:

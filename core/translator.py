@@ -247,13 +247,15 @@ class Translator:
 
             except Exception as exc:
                 # Fallback partii: tłumacz tekst po tekście
-                self._log(f"Ostrzeżenie: błąd partii ({exc}), próbuję pojedynczo…")
+                self._log(f"⚠ Błąd partii tłumaczenia ({exc}), próbuję pojedynczo…")
                 for li, raw in zip(local_indices, raw_texts):
                     try:
                         single = self._run_model([raw])
                         results[batch_start + li] = single[0]
-                    except Exception:
-                        pass  # zostaw oryginał
+                    except Exception as single_exc:
+                        self._log(f"⚠ Nie udało się przetłumaczyć fragmentu: {single_exc}\n"
+                                  f"   Tekst źródłowy: {raw[:80]!r}")
+                        # zostaw oryginał
 
         return results
 
@@ -272,8 +274,9 @@ class Translator:
             max_length=MAX_TOKENS,
         )
 
-        if self._device == "cuda":
-            inputs = {k: v.cuda() for k, v in inputs.items()}
+        if self._device not in ("cpu",):
+            # Przenieś tensory na właściwe urządzenie (cuda / mps)
+            inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
         target_id = self._get_target_token_id()
 
