@@ -26,19 +26,31 @@ def _find_ffmpeg() -> str | None:
     if found:
         return found
 
-    # 2. WinGet Links (~\AppData\Local\Microsoft\WinGet\Links)
+    # 2. Windows — WinGet Links (świeża instalacja, PATH nieodświeżony)
     winget_links = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links"
     candidate = winget_links / "ffmpeg.exe"
     if candidate.exists():
         return str(candidate)
 
-    # 3. Typowe lokalizacje ręcznej instalacji
+    # 3. Windows — typowe lokalizacje ręcznej instalacji
     for d in [
         Path("C:/ffmpeg/bin"),
         Path("C:/Program Files/ffmpeg/bin"),
         Path("C:/tools/ffmpeg/bin"),
     ]:
         candidate = d / "ffmpeg.exe"
+        if candidate.exists():
+            return str(candidate)
+
+    # 4. macOS — Homebrew Apple Silicon (/opt/homebrew) i Intel (/usr/local)
+    for d in [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]:
+        candidate = d / "ffmpeg"
+        if candidate.exists():
+            return str(candidate)
+
+    # 5. Linux — standardowe lokalizacje
+    for d in [Path("/usr/bin"), Path("/usr/local/bin"), Path("/snap/bin")]:
+        candidate = d / "ffmpeg"
         if candidate.exists():
             return str(candidate)
 

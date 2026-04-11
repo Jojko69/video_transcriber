@@ -15,12 +15,24 @@ from PyQt6.QtCore import Qt
 # (w tym whisper.load_audio). Bez tego Whisper zgłasza [WinError 2] gdy
 # ffmpeg jest zainstalowany przez winget ale PATH jeszcze nieodświeżony.
 def _patch_path_with_ffmpeg() -> None:
+    """
+    Uzupełnia PATH o znane lokalizacje ffmpeg na każdej platformie.
+    Wymagane gdy ffmpeg jest zainstalowany ale PATH jeszcze nieodświeżony
+    (np. świeża instalacja winget/brew bez restartu terminala).
+    """
     extra_dirs = [
-        # WinGet instaluje skróty tutaj; odświeżenie PATH wymaga normalnie restartu
+        # Windows — WinGet
         Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links",
         Path("C:/ffmpeg/bin"),
         Path("C:/Program Files/ffmpeg/bin"),
         Path("C:/tools/ffmpeg/bin"),
+        # macOS — Homebrew (Apple Silicon)
+        Path("/opt/homebrew/bin"),
+        # macOS — Homebrew (Intel)
+        Path("/usr/local/bin"),
+        # Linux
+        Path("/usr/bin"),
+        Path("/usr/local/bin"),
     ]
     additions = [str(d) for d in extra_dirs if d.exists()]
     if additions:

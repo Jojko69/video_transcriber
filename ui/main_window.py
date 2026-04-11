@@ -249,52 +249,71 @@ class MainWindow(QMainWindow):
 
         try:
             import torch
-            if torch.cuda.is_available():
-                # GPU dostępne — dodaj Auto + każde GPU + CPU
+            cuda_ok = torch.cuda.is_available()
+            mps_ok  = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+
+            if cuda_ok or mps_ok:
                 self._combo_device.addItem("🔄 Auto (GPU → CPU)")
-                for i in range(torch.cuda.device_count()):
-                    props   = torch.cuda.get_device_properties(i)
-                    vram_gb = props.total_memory / (1024 ** 3)
-                    self._combo_device.addItem(
-                        f"⚡ GPU {i}: {props.name} ({vram_gb:.0f} GB)"
-                    )
+
+                # NVIDIA CUDA
+                if cuda_ok:
+                    for i in range(torch.cuda.device_count()):
+                        props   = torch.cuda.get_device_properties(i)
+                        vram_gb = props.total_memory / (1024 ** 3)
+                        self._combo_device.addItem(
+                            f"⚡ GPU {i}: {props.name} ({vram_gb:.0f} GB)"
+                        )
+
+                # Apple Silicon MPS
+                if mps_ok:
+                    self._combo_device.addItem("🍎 Apple Silicon GPU (MPS)")
+
                 self._combo_device.addItem("🖥️ CPU")
                 self._combo_device.setCurrentIndex(0)
+
             else:
-                # Brak CUDA — ustal przyczynę
-                reason = self._cuda_unavailable_reason(torch)
-                self._combo_device.addItem(f"🖥️ CPU (jedyne dostępne)")
+                # Brak GPU — ustal przyczynę
+                reason = self._gpu_unavailable_reason(torch)
+                self._combo_device.addItem("🖥️ CPU (jedyne dostępne)")
                 self._combo_device.setCurrentIndex(0)
-                # Zapamiętaj powód do wyświetlenia w logu przy starcie
                 self._cuda_warning = reason
+
         except ImportError:
             self._combo_device.addItem("🖥️ CPU (brak torch)")
             self._combo_device.setCurrentIndex(0)
             self._cuda_warning = "Biblioteka 'torch' nie jest zainstalowana."
 
     @staticmethod
-    def _cuda_unavailable_reason(torch) -> str:
-        """Zwraca czytelny komunikat o przyczynie braku CUDA."""
-        import sys
+    def _gpu_unavailable_reason(torch) -> str:
+        """Zwraca czytelny komunikat o przyczynie braku GPU."""
+        import sys, platform
         py_ver = sys.version_info
-        # PyTorch < 2.12 nie ma kółek CUDA dla Pythona 3.14+
-        if py_ver >= (3, 14) and tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 12):
+
+        # macOS bez Apple Silicon
+        if platform.system() == "Darwin":
             return (
-                f"⚠ GPU (RTX 3060 Ti) wykryty, ale PyTorch {torch.__version__} "
-                f"nie obsługuje CUDA dla Pythona {py_ver.major}.{py_ver.minor}.\n"
-                "Rozwiązanie: zainstaluj Pythona 3.12 i uruchom aplikację w venv:\n"
-                "  py -3.12 -m venv venv312\n"
-                "  venv312\\Scripts\\activate\n"
-                "  pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121\n"
-                "  pip install -r requirements.txt"
+                "Brak GPU — CUDA nie działa na macOS.\n"
+                "Na Apple Silicon (M1/M2/M3/M4) MPS powinno być dostępne.\n"
+                "Sprawdź czy masz PyTorch ≥ 1.12: pip install --upgrade torch"
             )
+
+        # Windows/Linux — PyTorch CPU-only build
         if "+cpu" in torch.__version__:
             return (
                 "Zainstalowana jest wersja CPU-only PyTorch.\n"
-                "Aby użyć GPU, zainstaluj wersję z CUDA:\n"
-                "  pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121"
+                "Aby użyć GPU NVIDIA, uruchom aplikację przez start.bat\n"
+                "(używa środowiska venv312 z CUDA)."
             )
-        return "CUDA niedostępne — sprawdź sterowniki NVIDIA."
+
+        # Python 3.14 + torch < 2.12
+        if py_ver >= (3, 14) and tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 12):
+            return (
+                f"PyTorch {torch.__version__} nie obsługuje CUDA dla Pythona "
+                f"{py_ver.major}.{py_ver.minor}.\n"
+                "Uruchom aplikację przez start.bat (środowisko Python 3.12 + CUDA)."
+            )
+
+        return "GPU niedostępne — sprawdź sterowniki NVIDIA lub zainstaluj PyTorch z CUDA."
 
     def _make_output_section(self) -> QGroupBox:
         grp = QGroupBox("Folder zapisu pliku wyjściowego")
@@ -535,12 +554,13 @@ class MainWindow(QMainWindow):
 
     def _selected_device(self) -> str:
         """Zwraca identyfikator urządzenia na podstawie wyboru w combo."""
-        idx  = self._combo_device.currentIndex()
         text = self._combo_device.currentText()
-        if idx == 0:
+        if "Auto" in text:
             return "auto"
         if "CPU" in text:
             return "cpu"
+        if "Apple Silicon" in text or "MPS" in text:
+            return "mps"
         # "⚡ GPU 0: RTX 3060 Ti (8 GB)" → "cuda:0"
         try:
             gpu_idx = int(text.split("GPU")[1].split(":")[0].strip())

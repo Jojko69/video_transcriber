@@ -133,22 +133,34 @@ class Translator:
 
         # ── Ustal urządzenie ──────────────────────────────────────────────
         use_cuda = False
+        use_mps  = False
         cuda_device = "cuda"
+
+        cuda_ok = torch.cuda.is_available()
+        mps_ok  = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
 
         if self._requested_dev == "cpu":
             self._log("Ładowanie NLLB-200 na CPU (wybrane ręcznie)…")
-        elif torch.cuda.is_available():
+
+        elif self._requested_dev == "mps" or (self._requested_dev == "auto" and mps_ok and not cuda_ok):
+            if mps_ok:
+                use_mps = True
+                self._log("Ładowanie NLLB-200 na Apple Silicon GPU (MPS)…")
+            else:
+                self._log("MPS niedostępne — ładuję NLLB-200 na CPU…")
+
+        elif cuda_ok and (self._requested_dev in ("auto", "cuda") or self._requested_dev.startswith("cuda")):
             use_cuda = True
             if self._requested_dev.startswith("cuda"):
                 cuda_device = self._requested_dev
-            # else: "auto" → weź pierwsze GPU
             props = torch.cuda.get_device_properties(
                 int(cuda_device.split(":")[-1]) if ":" in cuda_device else 0
             )
             vram_gb = props.total_memory / (1024 ** 3)
             self._log(f"Ładowanie NLLB-200 na GPU: {props.name} ({vram_gb:.1f} GB, FP16)…")
+
         else:
-            self._log("CUDA niedostępne — ładuję NLLB-200 na CPU…")
+            self._log("GPU niedostępne — ładuję NLLB-200 na CPU…")
 
         # ── Załaduj model ─────────────────────────────────────────────────
         # use_safetensors=True — ładuje .safetensors zamiast pytorch_model.bin,
@@ -187,6 +199,15 @@ class Translator:
                     self._device = "cpu"
                 else:
                     raise
+        elif use_mps:
+            # Apple Silicon — MPS nie obsługuje device_map="auto",
+            # ładujemy na CPU a przenosimy na MPS ręcznie
+            self._model = AutoModelForSeq2SeqLM.from_pretrained(
+                MODEL_NAME, **load_kwargs
+            ).to("mps")
+            self._device = "mps"
+            self._log("NLLB gotowy na Apple Silicon GPU (MPS)")
+
         else:
             self._model = AutoModelForSeq2SeqLM.from_pretrained(
                 MODEL_NAME, **load_kwargs
@@ -296,5 +317,7 @@ class Translator:
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                torch.mps.empty_cache()
         except Exception:
             pass

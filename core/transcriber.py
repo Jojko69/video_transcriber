@@ -117,7 +117,9 @@ def transcribe(
     _log(f"Przetwarzanie {total_chunks} fragmentów po {CHUNK_MINUTES} min…")
 
     all_segments: list[Segment] = []
-    use_fp16 = (device == "cuda")
+    # fp16 działa na CUDA i nowszych wersjach MPS (PyTorch ≥ 2.0 na Apple Silicon)
+    # Na CPU fp16 nie jest obsługiwane — zawsze używamy fp32
+    use_fp16 = device.startswith("cuda")
 
     for idx, chunk_audio in enumerate(chunks):
         if cancel_event.is_set():
@@ -151,12 +153,15 @@ def transcribe(
         if progress_callback:
             progress_callback(idx + 1, total_chunks)
 
-    # ── Zwolnij VRAM ──────────────────────────────────────────────────────────
+    # ── Zwolnij pamięć GPU ────────────────────────────────────────────────────
     del model
     gc.collect()
     try:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        # MPS (Apple Silicon) — analogiczne czyszczenie
+        if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+            torch.mps.empty_cache()
     except Exception:
         pass
 
@@ -184,27 +189,40 @@ def _resolve_device(requested: str, log_callback) -> str:
         return "cpu"
 
     cuda_ok = torch.cuda.is_available()
+    mps_ok  = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
 
     if requested == "auto":
         if cuda_ok:
             props   = torch.cuda.get_device_properties(0)
             vram_gb = props.total_memory / (1024 ** 3)
-            log_callback(f"Auto → GPU: {props.name} ({vram_gb:.1f} GB VRAM)")
+            log_callback(f"Auto → GPU CUDA: {props.name} ({vram_gb:.1f} GB VRAM)")
             return "cuda"
+        elif mps_ok:
+            log_callback("Auto → Apple Silicon GPU (MPS)")
+            return "mps"
         else:
             log_callback("Auto → GPU niedostępne, używam CPU")
             return "cpu"
 
-    # "cuda:N"
+    # "cuda:N" — NVIDIA
     if requested.startswith("cuda"):
         if cuda_ok:
-            idx   = int(requested.split(":")[-1]) if ":" in requested else 0
-            props = torch.cuda.get_device_properties(idx)
+            idx     = int(requested.split(":")[-1]) if ":" in requested else 0
+            props   = torch.cuda.get_device_properties(idx)
             vram_gb = props.total_memory / (1024 ** 3)
             log_callback(f"GPU {idx}: {props.name} ({vram_gb:.1f} GB VRAM)")
             return requested
         else:
-            log_callback("⚠ GPU wybrane, ale CUDA niedostępne — przełączam na CPU")
+            log_callback("⚠ CUDA niedostępne — przełączam na CPU")
+            return "cpu"
+
+    # "mps" — Apple Silicon
+    if requested == "mps":
+        if mps_ok:
+            log_callback("Apple Silicon GPU (MPS)")
+            return "mps"
+        else:
+            log_callback("⚠ MPS niedostępne — przełączam na CPU")
             return "cpu"
 
     return "cpu"
