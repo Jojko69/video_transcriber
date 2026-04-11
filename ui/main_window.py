@@ -27,7 +27,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
 from core.worker import TranscriptionWorker
-from core.gguf_translator import list_gguf_models
 
 
 # Języki źródłowe (język w pliku wideo) — None = automatyczne wykrywanie przez Whisper
@@ -121,7 +120,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._make_separator())
         layout.addWidget(self._make_file_section())
         layout.addLayout(self._make_settings_row())
-        layout.addLayout(self._make_models_row())
         layout.addWidget(self._make_output_section())
         layout.addWidget(self._make_separator())
         layout.addLayout(self._make_buttons_row())
@@ -201,6 +199,16 @@ class MainWindow(QMainWindow):
         tgt_lay.addWidget(self._combo_tgt_lang)
         row.addWidget(tgt_grp)
 
+        # ── Model Whisper ────────────────────────────────────────────────
+        model_grp = QGroupBox("Model Whisper")
+        model_lay = QVBoxLayout(model_grp)
+        self._combo_model = QComboBox()
+        for m in WHISPER_MODELS:
+            self._combo_model.addItem(f"{m}  ({WHISPER_VRAM_INFO[m]})")
+        self._combo_model.setCurrentIndex(1)  # large-v2 jako domyślny
+        model_lay.addWidget(self._combo_model)
+        row.addWidget(model_grp)
+
         # ── Format wyjściowy ─────────────────────────────────────────────
         fmt_grp = QGroupBox("Format wyjściowy")
         fmt_lay = QHBoxLayout(fmt_grp)
@@ -229,60 +237,6 @@ class MainWindow(QMainWindow):
 
         # Wypełnij listę urządzeń — sprawdź GPU przy starcie
         self._populate_device_combo()
-
-        return row
-
-    def _make_models_row(self) -> QHBoxLayout:
-        """Drugi rząd ustawień: model Whisper (transkrypcja) + model tłumaczenia."""
-        row = QHBoxLayout()
-
-        # ── Model Whisper (transkrypcja) ─────────────────────────────────
-        whisper_grp = QGroupBox("Model Whisper (transkrypcja)")
-        whisper_lay = QVBoxLayout(whisper_grp)
-        self._combo_model = QComboBox()
-        for m in WHISPER_MODELS:
-            self._combo_model.addItem(f"{m}  ({WHISPER_VRAM_INFO[m]})")
-        self._combo_model.setCurrentIndex(1)  # large-v2 jako domyślny
-        self._combo_model.setToolTip(
-            "large-v3 / large-v2 — najlepsza jakość (~6 GB VRAM)\n"
-            "medium — dobry kompromis (~3 GB VRAM)\n"
-            "small / base / tiny — szybsze, mniej dokładne"
-        )
-        whisper_lay.addWidget(self._combo_model)
-        row.addWidget(whisper_grp)
-
-        # ── Model tłumaczenia ────────────────────────────────────────────
-        trans_grp = QGroupBox("Model tłumaczenia")
-        trans_lay = QVBoxLayout(trans_grp)
-        self._combo_translation_model = QComboBox()
-
-        # Zawsze dostępna opcja: NLLB-200 (dedykowany model tłumaczenia)
-        self._combo_translation_model.addItem(
-            "NLLB-200  (dedykowany, 200 języków)", userData="nllb"
-        )
-
-        # Dodaj modele GGUF z katalogu Models/
-        gguf_models = list_gguf_models()
-        for fname in gguf_models:
-            # Skróć długą nazwę do wyświetlenia, zachowaj pełną nazwę w danych
-            display = fname.replace(".gguf", "").replace("-", " ").replace("_", " ")
-            self._combo_translation_model.addItem(f"GGUF: {display}", userData=fname)
-
-        if gguf_models:
-            self._combo_translation_model.setToolTip(
-                "NLLB-200 — specjalistyczny model tłumaczenia, 200 języków, ~1.2 GB\n"
-                "──────────────────────────────────────────\n"
-                "Modele GGUF — uruchamiane lokalnie z GPU\n"
-                "Wymaga: llama-cpp-python (zainstalowane przez setup.bat)"
-            )
-        else:
-            self._combo_translation_model.setToolTip(
-                "NLLB-200 — specjalistyczny model tłumaczenia, 200 języków\n"
-                "\nAby dodać modele GGUF: wgraj pliki .gguf do folderu Models/"
-            )
-
-        trans_lay.addWidget(self._combo_translation_model)
-        row.addWidget(trans_grp, stretch=2)  # większy stretch — nazwa modelu jest długa
 
         return row
 
@@ -528,10 +482,9 @@ class MainWindow(QMainWindow):
         tgt_lang_name = self._combo_tgt_lang.currentText()
         tgt_lang_code = TARGET_LANGUAGES[tgt_lang_name]
 
-        model_name        = WHISPER_MODELS[self._combo_model.currentIndex()]
-        translation_model = self._combo_translation_model.currentData()
-        out_dir           = self._output_dir or str(Path(self._video_path).parent)
-        formats           = []
+        model_name = WHISPER_MODELS[self._combo_model.currentIndex()]
+        out_dir    = self._output_dir or str(Path(self._video_path).parent)
+        formats    = []
         if self._chk_srt.isChecked():
             formats.append("srt")
         if self._chk_txt.isChecked():
@@ -540,30 +493,27 @@ class MainWindow(QMainWindow):
         # Ustal wybrane urządzenie: "auto", "cuda:0", "cuda:1", "cpu"
         device = self._selected_device()
 
-        src_display   = src_lang_name if src_lang_code else "Auto-detect"
-        trans_display = self._combo_translation_model.currentText()
+        src_display = src_lang_name if src_lang_code else "Auto-detect"
         self._log("─" * 50)
         self._log(f"Start: <b>{Path(self._video_path).name}</b>")
         self._log(
-            f"Whisper: {model_name} | "
+            f"Model: {model_name} | "
             f"Źródło: {src_display} | "
             f"Cel: {tgt_lang_name} | "
             f"Urządzenie: {device.upper()} | "
             f"Formaty: {', '.join(f.upper() for f in formats)}"
         )
-        self._log(f"Model tłumaczenia: {trans_display}")
 
         self._lock_ui()
 
         self._worker = TranscriptionWorker(
-            video_path        = self._video_path,
-            source_lang       = src_lang_code,
-            target_lang       = tgt_lang_code,
-            whisper_model     = model_name,
-            device            = device,
-            output_dir        = out_dir,
-            formats           = formats,
-            translation_model = translation_model,
+            video_path    = self._video_path,
+            source_lang   = src_lang_code,
+            target_lang   = tgt_lang_code,
+            whisper_model = model_name,
+            device        = device,
+            output_dir    = out_dir,
+            formats       = formats,
         )
         self._worker.progress_signal.connect(self._progress.setValue)
         self._worker.status_signal.connect(self._lbl_status.setText)
@@ -625,7 +575,6 @@ class MainWindow(QMainWindow):
         self._combo_src_lang.setEnabled(False)
         self._combo_tgt_lang.setEnabled(False)
         self._combo_model.setEnabled(False)
-        self._combo_translation_model.setEnabled(False)
         self._combo_device.setEnabled(False)
         self._progress.setValue(0)
 
@@ -636,5 +585,4 @@ class MainWindow(QMainWindow):
         self._combo_src_lang.setEnabled(True)
         self._combo_tgt_lang.setEnabled(True)
         self._combo_model.setEnabled(True)
-        self._combo_translation_model.setEnabled(True)
         self._combo_device.setEnabled(True)
