@@ -42,13 +42,27 @@ if errorlevel 1 (
 
 :: Zainstaluj pozostale zaleznosci
 echo.
-echo [3/4] Instalacja pozostalych zaleznosci...
+echo [3/5] Instalacja pozostalych zaleznosci...
 "%PIP%" install PyQt6 pyqtdarktheme openai-whisper transformers sentencepiece sacremoses accelerate numpy -q
 if errorlevel 1 ( echo [BLAD] Instalacja zaleznosci nie powiodla sie. & pause & exit /b 1 )
 
+:: Zainstaluj llama-cpp-python z obsuga CUDA (dla modeli GGUF z folderu Models/)
+echo.
+echo [4/5] Instalacja llama-cpp-python (modele GGUF) z obsuga CUDA...
+"%PIP%" install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu121 -q
+if errorlevel 1 (
+    echo  Wersja CUDA nie powiodla sie - instaluje wersje CPU (wolniejsza)...
+    "%PIP%" install llama-cpp-python -q
+    if errorlevel 1 (
+        echo [OSTRZEZENIE] llama-cpp-python nie zostalo zainstalowane.
+        echo  Modele GGUF z folderu Models/ nie beda dostepne.
+        echo  NLLB-200 dziala bez tej biblioteki.
+    )
+)
+
 :: Weryfikacja CUDA
 echo.
-echo [4/4] Weryfikacja dostepnosci GPU...
+echo [5/5] Weryfikacja dostepnosci GPU...
 "%VENV%\Scripts\python.exe" -c "import torch; gpu=torch.cuda.is_available(); name=torch.cuda.get_device_name(0) if gpu else 'N/A'; print(f'CUDA: {gpu}  |  GPU: {name}')"
 
 echo.

@@ -113,9 +113,34 @@ fi
 
 # ── Zainstaluj pozostałe zależności ──────────────────────────────────────────
 echo ""
-echo "[3/3] Instalacja pozostałych zależności..."
+echo "[3/4] Instalacja pozostałych zależności..."
 "$PIP" install PyQt6 pyqtdarktheme openai-whisper transformers \
                sentencepiece sacremoses accelerate numpy -q
+
+# ── Zainstaluj llama-cpp-python (modele GGUF z folderu Models/) ───────────────
+echo ""
+echo "[4/4] Instalacja llama-cpp-python (obsługa modeli GGUF)..."
+
+if [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
+    # Apple Silicon — Metal GPU przez llama-cpp z obsługą Metal
+    echo "      Apple Silicon — llama-cpp-python z Metal GPU"
+    CMAKE_ARGS="-DGGML_METAL=on" "$PIP" install llama-cpp-python -q \
+        || { echo "      [OSTRZEŻENIE] llama-cpp-python nie zostało zainstalowane."; \
+             echo "      Modele GGUF nie będą dostępne. NLLB-200 działa bez tej biblioteki."; }
+elif command -v nvidia-smi &>/dev/null; then
+    # Linux z NVIDIA CUDA
+    echo "      Linux CUDA — próbuję gotową paczkę cu121..."
+    "$PIP" install llama-cpp-python \
+        --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu121 -q \
+        || { echo "      CUDA build nie powiódł się — instaluję wersję CPU..."; \
+             "$PIP" install llama-cpp-python -q \
+             || echo "      [OSTRZEŻENIE] llama-cpp-python nie zainstalowane — GGUF niedostępne."; }
+else
+    # CPU fallback
+    echo "      CPU (brak GPU) — llama-cpp-python CPU-only"
+    "$PIP" install llama-cpp-python -q \
+        || echo "      [OSTRZEŻENIE] llama-cpp-python nie zainstalowane — GGUF niedostępne."
+fi
 
 # ── Weryfikacja ───────────────────────────────────────────────────────────────
 echo ""
@@ -142,5 +167,6 @@ else:
 echo ""
 echo "============================================================"
 echo " Gotowe! Uruchom aplikację przez: ./start.sh"
+echo " Modele GGUF: wgraj pliki .gguf do folderu Models/"
 echo "============================================================"
 echo ""

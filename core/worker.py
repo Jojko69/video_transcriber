@@ -17,6 +17,7 @@ from PyQt6.QtCore import QThread, pyqtSignal
 from core.audio_extractor import extract_audio
 from core.transcriber import transcribe
 from core.translator import Translator, whisper_lang_to_nllb
+from core.gguf_translator import GGUFTranslator
 from core.exporter import export_srt, export_txt
 
 TRANSLATION_BATCH = 24
@@ -75,23 +76,25 @@ class TranscriptionWorker(QThread):
 
     def __init__(
         self,
-        video_path:    str,
-        source_lang:   str | None,   # None = auto-detect
-        target_lang:   str,
-        whisper_model: str,
-        device:        str,          # "auto" | "cpu" | "cuda:0" | "cuda:1" …
-        output_dir:    str,
-        formats:       list[str],
+        video_path:         str,
+        source_lang:        str | None,   # None = auto-detect
+        target_lang:        str,
+        whisper_model:      str,
+        device:             str,          # "auto" | "cpu" | "cuda:0" | "cuda:1" …
+        output_dir:         str,
+        formats:            list[str],
+        translation_model:  str = "nllb", # "nllb" lub nazwa pliku .gguf
     ) -> None:
         super().__init__()
-        self._video_path    = video_path
-        self._source_lang   = source_lang
-        self._target_lang   = target_lang
-        self._whisper_model = whisper_model
-        self._device        = device
-        self._output_dir    = output_dir
-        self._formats       = formats
-        self._cancel_event  = threading.Event()
+        self._video_path        = video_path
+        self._source_lang       = source_lang
+        self._target_lang       = target_lang
+        self._whisper_model     = whisper_model
+        self._device            = device
+        self._output_dir        = output_dir
+        self._formats           = formats
+        self._translation_model = translation_model
+        self._cancel_event      = threading.Event()
 
     def cancel(self) -> None:
         self._cancel_event.set()
@@ -125,22 +128,33 @@ class TranscriptionWorker(QThread):
 
             self._emit(65, f"Transkrypcja gotowa ({len(segments)} seg.) — ładowanie NLLB-200…")
 
-            # ── Ustal język źródłowy dla tłumacza ────────────────────────
-            # Gdy użytkownik wybrał "Auto-detect", Whisper zwraca wykryty kod
-            # (np. "en") — mapujemy go na kod NLLB (np. "eng_Latn")
-            nllb_source = whisper_lang_to_nllb(detected_lang)
-            self._log(f"Język źródłowy (NLLB): {nllb_source} → {self._target_lang}")
-
             # Zachowaj oryginalne segmenty przed tłumaczeniem
             original_segments = [dict(s) for s in segments]
 
             # ── KROK 3: Tłumaczenie ───────────────────────────────────────
-            translator = Translator(
-                source_lang  = nllb_source,
-                target_lang  = self._target_lang,
-                device       = self._device,
-                log_callback = self._log,
-            )
+            if self._translation_model == "nllb":
+                # NLLB-200 — wymaga kodów NLLB (eng_Latn, pol_Latn …)
+                nllb_source = whisper_lang_to_nllb(detected_lang)
+                self._log(f"Język źródłowy (NLLB): {nllb_source} → {self._target_lang}")
+                translator = Translator(
+                    source_lang  = nllb_source,
+                    target_lang  = self._target_lang,
+                    device       = self._device,
+                    log_callback = self._log,
+                )
+            else:
+                # Model GGUF — przyjmuje kody ISO lub NLLB (rozpoznaje oba)
+                self._log(
+                    f"Model tłumaczenia: {self._translation_model} | "
+                    f"{detected_lang} → {self._target_lang}"
+                )
+                translator = GGUFTranslator(
+                    model_filename = self._translation_model,
+                    source_lang    = detected_lang,      # ISO 639-1 z Whispera
+                    target_lang    = self._target_lang,  # kod NLLB lub ISO
+                    device         = self._device,
+                    log_callback   = self._log,
+                )
             translated_segments = self._translate_with_progress(segments, translator)
             translator.unload()
             translator = None
