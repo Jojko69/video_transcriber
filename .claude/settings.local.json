@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xargs ls:*)",
+      "Bash(venv312\\\\Scripts\\\\pip install:*)",
+      "Bash(\"venv312/Scripts/pip.exe\" install:*)",
+      "Bash(venv312/Scripts/python.exe -c ':*)",
+      "Bash(venv312/Scripts/python.exe -W error -c ':*)",
+      "Bash(\"venv312/Scripts/python.exe\" main.py)",
+      "WebSearch",
+      "WebFetch(domain:developers.openai.com)",
+      "WebFetch(domain:ai.google.dev)",
+      "WebFetch(domain:console.groq.com)",
+      "WebFetch(domain:mistral.ai)",
+      "WebFetch(domain:platform.openai.com)",
+      "WebFetch(domain:docs.mistral.ai)",
+      "Bash(python -c ':*)",
+      "Bash(venv312/Scripts/python.exe main.py)",
+      "Bash(timeout 8 venv312/Scripts/python.exe -c ':*)",
+      "Bash(python -c \"import ast; ast.parse\\(open\\('ui/main_window.py'\\).read\\(\\)\\); print\\('OK - brak błędów składniowych'\\)\")",
+      "Bash(venv312/Scripts/python.exe -W all -c ':*)"
+    ]
+  }
+}

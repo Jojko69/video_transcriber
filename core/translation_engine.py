@@ -122,12 +122,76 @@ def create_engine(
         if engine.is_available():
             log_callback(f"Ollama dostępna ({config.ollama_url}) — model: {config.ollama_model}")
             return engine
-        log_callback(
-            f"⚠ Ollama niedostępna pod adresem {config.ollama_url} — "
-            "upewnij się że Ollama jest uruchomiona — fallback do NLLB offline"
-        )
+
+        # Ollama nie odpowiada — spróbuj ją uruchomić automatycznie
+        log_callback(f"⚠ Ollama nie odpowiada pod {config.ollama_url} — próbuję uruchomić…")
+        if _try_start_ollama(log_callback):
+            import time
+            # Odczekaj chwilę aż serwer zacznie nasłuchiwać
+            for wait in (1, 2, 3, 4):
+                time.sleep(wait)
+                if engine.is_available():
+                    log_callback(f"✓ Ollama uruchomiona — model: {config.ollama_model}")
+                    return engine
+                log_callback(f"  Czekam na Ollama… ({sum(range(1, wait+1))} s)")
+            log_callback("⚠ Ollama nie odpowiedziała po uruchomieniu — fallback do NLLB offline")
+        else:
+            log_callback(
+                "⚠ Nie udało się uruchomić Ollamy.\n"
+                "  Uruchom ją ręcznie: ollama serve\n"
+                "  lub sprawdź czy jest zainstalowana — fallback do NLLB offline"
+            )
         return NLLBEngine(source_lang, target_lang, device, False, log_callback)
 
     # Nieznany silnik — fallback do NLLB
     log_callback(f"⚠ Nieznany silnik '{config.engine_name}' — używam NLLB offline")
     return NLLBEngine(source_lang, target_lang, device, False, log_callback)
+
+
+def _try_start_ollama(log_callback: Callable[[str], None]) -> bool:
+    """
+    Próbuje uruchomić serwer Ollama w tle.
+
+    Na Windows: szuka 'ollama.exe' w PATH i w typowych lokalizacjach instalacji.
+    Na Linux/macOS: wywołuje 'ollama serve'.
+
+    Returns:
+        True jeśli proces udało się uruchomić (nie oznacza że już odpowiada).
+        False jeśli nie znaleziono pliku wykonywalnego.
+    """
+    import subprocess
+    import shutil
+    import sys
+
+    # Szukaj pliku wykonywalnego Ollama
+    ollama_exe = shutil.which("ollama")
+
+    if ollama_exe is None and sys.platform == "win32":
+        # Typowe lokalizacje instalacji Ollama na Windows
+        from pathlib import Path
+        candidates = [
+            Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe",
+            Path("C:/Program Files/Ollama/ollama.exe"),
+            Path("C:/Ollama/ollama.exe"),
+        ]
+        for c in candidates:
+            if c.exists():
+                ollama_exe = str(c)
+                break
+
+    if ollama_exe is None:
+        return False
+
+    try:
+        log_callback(f"  Uruchamiam: {ollama_exe} serve")
+        subprocess.Popen(
+            [ollama_exe, "serve"],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            # Na Windows: nie otwieraj okna konsoli
+            creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        return True
+    except Exception as exc:
+        log_callback(f"  Błąd uruchomienia Ollamy: {exc}")
+        return False
