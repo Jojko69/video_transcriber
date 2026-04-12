@@ -10,7 +10,7 @@ Po pobraniu aplikacja działa w pełni offline.
 import os
 from PyQt6.QtCore import QThread, pyqtSignal
 
-NLLB_MODEL = "facebook/nllb-200-distilled-600M"
+DEFAULT_NLLB_MODEL = "facebook/nllb-200-distilled-600M"
 
 
 def _suppress_hf_warnings() -> None:
@@ -41,9 +41,10 @@ class ModelDownloadWorker(QThread):
     log_signal      = pyqtSignal(str)
     finished_signal = pyqtSignal(bool)
 
-    def __init__(self, whisper_model: str) -> None:
+    def __init__(self, whisper_model: str, nllb_model: str = DEFAULT_NLLB_MODEL) -> None:
         super().__init__()
         self._whisper_model = whisper_model
+        self._nllb_model    = nllb_model
 
     def run(self) -> None:
         _suppress_hf_warnings()
@@ -80,31 +81,32 @@ class ModelDownloadWorker(QThread):
             success = False
 
         # ── Pobierz tokenizer NLLB ────────────────────────────────────────────
-        self.log_signal.emit("Pobieranie tokenizera NLLB-200…")
+        nllb_short = self._nllb_model.split("/")[-1]
+        self.log_signal.emit(f"Pobieranie tokenizera NLLB ({nllb_short})…")
         try:
             from transformers import AutoTokenizer
-            tokenizer = AutoTokenizer.from_pretrained(NLLB_MODEL)
+            tokenizer = AutoTokenizer.from_pretrained(self._nllb_model)
             del tokenizer
-            self.log_signal.emit("✓ Tokenizer NLLB-200 pobrany")
+            self.log_signal.emit(f"✓ Tokenizer NLLB ({nllb_short}) pobrany")
         except Exception as exc:
             self.log_signal.emit(f"✗ Błąd pobierania tokenizera: {exc}")
             success = False
 
         # ── Pobierz wagi modelu NLLB (safetensors — omija problem CVE) ────────
-        self.log_signal.emit("Pobieranie wag modelu NLLB-200 (~1.2 GB)…")
+        self.log_signal.emit(f"Pobieranie wag modelu NLLB ({nllb_short})…")
         try:
             from transformers import AutoModelForSeq2SeqLM
             import gc
 
             model = AutoModelForSeq2SeqLM.from_pretrained(
-                NLLB_MODEL,
+                self._nllb_model,
                 low_cpu_mem_usage=True,
                 use_safetensors=True,   # ładuje .safetensors zamiast pytorch_model.bin
                                         # — bezpieczne, nie wymaga torch ≥ 2.6
             )
             del model
             gc.collect()
-            self.log_signal.emit("✓ Wagi modelu NLLB-200 pobrane (safetensors)")
+            self.log_signal.emit(f"✓ Wagi modelu NLLB ({nllb_short}) pobrane (safetensors)")
         except Exception as exc:
             # Fallback: bez wymuszenia safetensors (starsze wersje transformers)
             self.log_signal.emit(f"⚠ safetensors niedostępne, próbuję fallback…")
@@ -112,11 +114,11 @@ class ModelDownloadWorker(QThread):
                 from transformers import AutoModelForSeq2SeqLM
                 import gc
                 model = AutoModelForSeq2SeqLM.from_pretrained(
-                    NLLB_MODEL, low_cpu_mem_usage=True
+                    self._nllb_model, low_cpu_mem_usage=True
                 )
                 del model
                 gc.collect()
-                self.log_signal.emit("✓ Wagi modelu NLLB-200 pobrane")
+                self.log_signal.emit(f"✓ Wagi modelu NLLB ({nllb_short}) pobrane")
             except Exception as exc2:
                 self.log_signal.emit(f"✗ Błąd pobierania modelu NLLB: {exc2}")
                 success = False

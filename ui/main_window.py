@@ -86,6 +86,20 @@ WHISPER_VRAM_INFO = {
     "tiny":     "~1 GB VRAM",
 }
 
+# Dostępne modele NLLB-200 (tłumaczenie) z wymaganiami VRAM i rozmiarami
+NLLB_MODELS: dict[str, str] = {
+    "distilled-600M": "facebook/nllb-200-distilled-600M",
+    "distilled-1.3B": "facebook/nllb-200-distilled-1.3B",
+    "1.3B":           "facebook/nllb-200-1.3B",
+    "3.3B":           "facebook/nllb-200-3.3B",
+}
+NLLB_VRAM_INFO: dict[str, str] = {
+    "distilled-600M": "~1.2 GB",
+    "distilled-1.3B": "~2.6 GB",
+    "1.3B":           "~2.6 GB",
+    "3.3B":           "~6.6 GB",
+}
+
 
 class MainWindow(QMainWindow):
 
@@ -200,14 +214,34 @@ class MainWindow(QMainWindow):
         row.addWidget(tgt_grp)
 
         # ── Model Whisper ────────────────────────────────────────────────
-        model_grp = QGroupBox("Model Whisper")
+        model_grp = QGroupBox("Model Whisper (transkrypcja)")
         model_lay = QVBoxLayout(model_grp)
         self._combo_model = QComboBox()
         for m in WHISPER_MODELS:
             self._combo_model.addItem(f"{m}  ({WHISPER_VRAM_INFO[m]})")
         self._combo_model.setCurrentIndex(1)  # large-v2 jako domyślny
+        self._combo_model.setToolTip(
+            "Model Whisper do transkrypcji mowy na tekst.\n"
+            "Większy model = lepsza jakość, ale więcej VRAM i czas ładowania."
+        )
         model_lay.addWidget(self._combo_model)
         row.addWidget(model_grp)
+
+        # ── Model NLLB (tłumaczenie) ─────────────────────────────────────
+        nllb_grp = QGroupBox("Model NLLB (tłumaczenie)")
+        nllb_lay = QVBoxLayout(nllb_grp)
+        self._combo_nllb = QComboBox()
+        for name, vram in NLLB_VRAM_INFO.items():
+            self._combo_nllb.addItem(f"{name}  ({vram})")
+        self._combo_nllb.setCurrentIndex(0)  # distilled-600M jako domyślny
+        self._combo_nllb.setToolTip(
+            "Model NLLB-200 do tłumaczenia transkrypcji.\n"
+            "distilled-600M — szybki, mniejszy (~1.2 GB)\n"
+            "distilled-1.3B — lepszy balans jakości i szybkości (~2.6 GB)\n"
+            "1.3B / 3.3B — najwyższa jakość, wymaga dużo VRAM"
+        )
+        nllb_lay.addWidget(self._combo_nllb)
+        row.addWidget(nllb_grp)
 
         # ── Format wyjściowy ─────────────────────────────────────────────
         fmt_grp = QGroupBox("Format wyjściowy")
@@ -442,15 +476,19 @@ class MainWindow(QMainWindow):
     def _on_download_models(self) -> None:
         from utils.model_manager import ModelDownloadWorker
 
-        model_name = WHISPER_MODELS[self._combo_model.currentIndex()]
+        whisper_model = WHISPER_MODELS[self._combo_model.currentIndex()]
+        nllb_key      = list(NLLB_MODELS.keys())[self._combo_nllb.currentIndex()]
+        nllb_model    = NLLB_MODELS[nllb_key]
 
         self._btn_download.setEnabled(False)
         self._btn_download.setText("Pobieranie…")
         self._log("─" * 50)
-        self._log(f"Pobieranie modeli: Whisper <b>{model_name}</b> + NLLB-200-distilled-600M")
-        self._log("Wymagane połączenie z internetem. Łączny rozmiar: ~7–8 GB.")
+        self._log(
+            f"Pobieranie modeli: Whisper <b>{whisper_model}</b> + NLLB <b>{nllb_key}</b>"
+        )
+        self._log("Wymagane połączenie z internetem. Łączny rozmiar może wynosić ~2–8 GB.")
 
-        self._dl_worker = ModelDownloadWorker(model_name)
+        self._dl_worker = ModelDownloadWorker(whisper_model, nllb_model)
         self._dl_worker.log_signal.connect(self._log)
         self._dl_worker.finished_signal.connect(self._on_download_done)
         self._dl_worker.start()
@@ -482,8 +520,10 @@ class MainWindow(QMainWindow):
         tgt_lang_name = self._combo_tgt_lang.currentText()
         tgt_lang_code = TARGET_LANGUAGES[tgt_lang_name]
 
-        model_name = WHISPER_MODELS[self._combo_model.currentIndex()]
-        out_dir    = self._output_dir or str(Path(self._video_path).parent)
+        model_name  = WHISPER_MODELS[self._combo_model.currentIndex()]
+        nllb_key    = list(NLLB_MODELS.keys())[self._combo_nllb.currentIndex()]
+        nllb_model  = NLLB_MODELS[nllb_key]
+        out_dir     = self._output_dir or str(Path(self._video_path).parent)
         formats    = []
         if self._chk_srt.isChecked():
             formats.append("srt")
@@ -497,7 +537,8 @@ class MainWindow(QMainWindow):
         self._log("─" * 50)
         self._log(f"Start: <b>{Path(self._video_path).name}</b>")
         self._log(
-            f"Model: {model_name} | "
+            f"Whisper: {model_name} | "
+            f"NLLB: {nllb_key} | "
             f"Źródło: {src_display} | "
             f"Cel: {tgt_lang_name} | "
             f"Urządzenie: {device.upper()} | "
@@ -511,6 +552,7 @@ class MainWindow(QMainWindow):
             source_lang   = src_lang_code,
             target_lang   = tgt_lang_code,
             whisper_model = model_name,
+            nllb_model    = nllb_model,
             device        = device,
             output_dir    = out_dir,
             formats       = formats,
@@ -575,6 +617,7 @@ class MainWindow(QMainWindow):
         self._combo_src_lang.setEnabled(False)
         self._combo_tgt_lang.setEnabled(False)
         self._combo_model.setEnabled(False)
+        self._combo_nllb.setEnabled(False)
         self._combo_device.setEnabled(False)
         self._progress.setValue(0)
 
@@ -585,4 +628,5 @@ class MainWindow(QMainWindow):
         self._combo_src_lang.setEnabled(True)
         self._combo_tgt_lang.setEnabled(True)
         self._combo_model.setEnabled(True)
+        self._combo_nllb.setEnabled(True)
         self._combo_device.setEnabled(True)

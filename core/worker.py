@@ -79,6 +79,7 @@ class TranscriptionWorker(QThread):
         source_lang:   str | None,   # None = auto-detect
         target_lang:   str,
         whisper_model: str,
+        nllb_model:    str,          # np. "facebook/nllb-200-distilled-600M"
         device:        str,          # "auto" | "cpu" | "cuda:0" | "cuda:1" …
         output_dir:    str,
         formats:       list[str],
@@ -88,6 +89,7 @@ class TranscriptionWorker(QThread):
         self._source_lang   = source_lang
         self._target_lang   = target_lang
         self._whisper_model = whisper_model
+        self._nllb_model    = nllb_model
         self._device        = device
         self._output_dir    = output_dir
         self._formats       = formats
@@ -138,6 +140,7 @@ class TranscriptionWorker(QThread):
             translator = Translator(
                 source_lang  = nllb_source,
                 target_lang  = self._target_lang,
+                model_name   = self._nllb_model,
                 device       = self._device,
                 log_callback = self._log,
             )

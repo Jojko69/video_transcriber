@@ -10,9 +10,9 @@ do tego modułu jako kod NLLB (np. "eng_Latn", "pol_Latn").
 import gc
 from typing import Callable
 
-MODEL_NAME  = "facebook/nllb-200-distilled-600M"
-MAX_TOKENS  = 512
-BATCH_SIZE  = 16
+DEFAULT_MODEL = "facebook/nllb-200-distilled-600M"
+MAX_TOKENS    = 512
+BATCH_SIZE    = 16
 
 # Mapowanie kodów ISO 639-1 (Whisper) → kody NLLB-200
 # Używane gdy Whisper auto-wykryje język i trzeba dopasować go do NLLB
@@ -77,13 +77,15 @@ class Translator:
 
     def __init__(
         self,
-        source_lang: str,
-        target_lang: str,
-        device: str = "auto",
+        source_lang:  str,
+        target_lang:  str,
+        model_name:   str = DEFAULT_MODEL,
+        device:       str = "auto",
         log_callback: Callable[[str], None] | None = None,
     ) -> None:
         self._source_lang    = source_lang
         self._target_lang    = target_lang
+        self._model_name     = model_name
         self._requested_dev  = device
         self._log = log_callback or (lambda msg: None)
         self._model = None
@@ -117,12 +119,13 @@ class Translator:
         except ImportError as exc:
             raise RuntimeError(f"Błąd importu: {exc}") from exc
 
-        self._log(f"Ładowanie tokenizera NLLB-200…")
+        model_short = self._model_name.split("/")[-1]
+        self._log(f"Ładowanie tokenizera NLLB ({model_short})…")
         try:
-            self._tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+            self._tokenizer = AutoTokenizer.from_pretrained(self._model_name)
         except OSError as e:
             raise RuntimeError(
-                f"Nie można załadować modelu NLLB-200 — model nie jest pobrany.\n"
+                f"Nie można załadować modelu {model_short} — model nie jest pobrany.\n"
                 f"Kliknij 'Pobierz modele' przy aktywnym internecie.\n"
                 f"Szczegóły: {e}"
             ) from e
@@ -172,7 +175,7 @@ class Translator:
                 try:
                     # device_map="auto" (wymaga accelerate) — najwygodniejsze
                     self._model = AutoModelForSeq2SeqLM.from_pretrained(
-                        MODEL_NAME,
+                        self._model_name,
                         torch_dtype=torch.float16,
                         device_map="auto",
                         **load_kwargs,
@@ -180,7 +183,7 @@ class Translator:
                 except (ImportError, ValueError):
                     # Fallback: ręczne przeniesienie na GPU
                     self._model = AutoModelForSeq2SeqLM.from_pretrained(
-                        MODEL_NAME,
+                        self._model_name,
                         torch_dtype=torch.float16,
                         **load_kwargs,
                     ).to(cuda_device)
@@ -194,7 +197,7 @@ class Translator:
                     gc.collect()
                     torch.cuda.empty_cache()
                     self._model = AutoModelForSeq2SeqLM.from_pretrained(
-                        MODEL_NAME, **load_kwargs
+                        self._model_name, **load_kwargs
                     )
                     self._device = "cpu"
                 else:
@@ -203,14 +206,14 @@ class Translator:
             # Apple Silicon — MPS nie obsługuje device_map="auto",
             # ładujemy na CPU a przenosimy na MPS ręcznie
             self._model = AutoModelForSeq2SeqLM.from_pretrained(
-                MODEL_NAME, **load_kwargs
+                self._model_name, **load_kwargs
             ).to("mps")
             self._device = "mps"
-            self._log("NLLB gotowy na Apple Silicon GPU (MPS)")
+            self._log(f"NLLB gotowy na Apple Silicon GPU (MPS)")
 
         else:
             self._model = AutoModelForSeq2SeqLM.from_pretrained(
-                MODEL_NAME, **load_kwargs
+                self._model_name, **load_kwargs
             )
             self._device = "cpu"
 
