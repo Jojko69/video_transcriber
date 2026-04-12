@@ -102,8 +102,15 @@ OLLAMA_MODELS: list[str] = [
 # Silniki tłumaczenia: etykieta → identyfikator wewnętrzny
 TRANSLATION_ENGINES: dict[str, str] = {
     "Ollama — lokalny LLM (qwen2.5:3b, Mistral i inne)":      "ollama",
+    "OPUS-MT (offline, Helsinki-NLP, ~300 MB/parę)":           "opus",
     "NLLB-200 (offline, bez klucza)":                          "nllb",
     "LibreTranslate (online, bez klucza lub darmowy klucz)":   "libretranslate",
+}
+
+# Dostępne rozmiary modeli NLLB-200
+NLLB_MODELS: dict[str, str] = {
+    "600M — szybszy, ~1.2 GB":    "facebook/nllb-200-distilled-600M",
+    "1.3B — lepsza jakość, ~3 GB": "facebook/nllb-200-distilled-1.3B",
 }
 
 
@@ -430,8 +437,9 @@ class MainWindow(QMainWindow):
         for label in TRANSLATION_ENGINES:
             self._combo_engine.addItem(label)
         self._combo_engine.setToolTip(
-            "Ollama: lokalny LLM — lepsza jakość tłumaczenia, wymaga pobranego modelu.\n"
-            "NLLB-200: działa w pełni offline po pobraniu modeli (~3 GB).\n"
+            "Ollama: lokalny LLM — dobra jakość, wymaga pobranego modelu.\n"
+            "OPUS-MT: specjalistyczny model offline dla konkretnej pary językowej (~300 MB).\n"
+            "NLLB-200: wielojęzyczny offline, 200+ języków (~1.2–3 GB).\n"
             "LibreTranslate: wymaga internetu, bez rejestracji (opcjonalny klucz)."
         )
         self._combo_engine.currentIndexChanged.connect(self._on_engine_changed)
@@ -444,6 +452,23 @@ class MainWindow(QMainWindow):
         )
         row1.addWidget(self._chk_fast_mode, stretch=2)
         lay.addLayout(row1)
+
+        # ── Wiersz 1b: rozmiar modelu NLLB (widoczny gdy wybrano NLLB) ───
+        self._nllb_row = QWidget()
+        nllb_lay = QHBoxLayout(self._nllb_row)
+        nllb_lay.setContentsMargins(0, 0, 0, 0)
+        nllb_lay.addWidget(QLabel("Rozmiar modelu NLLB:"))
+        self._combo_nllb_model = QComboBox()
+        for label in NLLB_MODELS:
+            self._combo_nllb_model.addItem(label)
+        self._combo_nllb_model.setToolTip(
+            "600M: szybszy, zajmuje ~1.2 GB — dobry dla CPU i słabszych GPU.\n"
+            "1.3B: lepsza jakość tłumaczenia, zajmuje ~3 GB — wymaga mocniejszego GPU."
+        )
+        nllb_lay.addWidget(self._combo_nllb_model)
+        nllb_lay.addStretch()
+        self._nllb_row.setVisible(False)
+        lay.addWidget(self._nllb_row)
 
         # ── Wiersz 2: URL LibreTranslate (widoczny gdy wybrano LT) ───────
         self._lt_row = QWidget()
@@ -522,6 +547,7 @@ class MainWindow(QMainWindow):
         self._ollama_row.setVisible(engine_id == "ollama")
         self._lt_row.setVisible(engine_id == "libretranslate")
         self._chk_fast_mode.setVisible(engine_id == "nllb")
+        self._nllb_row.setVisible(engine_id == "nllb")
 
     def _load_engine_settings(self) -> None:
         """Wczytuje zapisane ustawienia silnika przy starcie aplikacji."""
@@ -533,6 +559,12 @@ class MainWindow(QMainWindow):
                 self._combo_engine.setCurrentIndex(i)
                 break
         self._chk_fast_mode.setChecked(prefs.get("nllb_fast", False))
+        # Rozmiar modelu NLLB — szukaj po wartości (ID modelu)
+        saved_nllb_model = prefs.get("nllb_model", "facebook/nllb-200-distilled-600M")
+        for i, model_id in enumerate(NLLB_MODELS.values()):
+            if model_id == saved_nllb_model:
+                self._combo_nllb_model.setCurrentIndex(i)
+                break
         saved_url = prefs.get("libretranslate_url", "https://libretranslate.com")
         if saved_url:
             self._txt_lt_url.setText(saved_url)
@@ -934,11 +966,13 @@ class MainWindow(QMainWindow):
         # ── Buduj konfigurację silnika tłumaczenia ───────────────────────
         engine_idx = self._combo_engine.currentIndex()
         engine_id  = list(TRANSLATION_ENGINES.values())[engine_idx]
+        nllb_model_id = list(NLLB_MODELS.values())[self._combo_nllb_model.currentIndex()]
         engine_cfg = EngineConfig(
             engine_name        = engine_id,
             api_key            = self._txt_lt_key.text().strip(),
             libretranslate_url = self._txt_lt_url.text().strip(),
             nllb_fast_mode     = self._chk_fast_mode.isChecked(),
+            nllb_model         = nllb_model_id,
             device             = device,
             ollama_url         = self._txt_ollama_url.text().strip() or "http://localhost:11434",
             ollama_model       = self._combo_ollama_model.currentText().strip() or "qwen2.5:3b",
@@ -948,6 +982,7 @@ class MainWindow(QMainWindow):
         save_engine_preference({
             "engine":              engine_id,
             "nllb_fast":           engine_cfg.nllb_fast_mode,
+            "nllb_model":          engine_cfg.nllb_model,
             "libretranslate_url":  engine_cfg.libretranslate_url,
             "ollama_url":          engine_cfg.ollama_url,
             "ollama_model":        engine_cfg.ollama_model,

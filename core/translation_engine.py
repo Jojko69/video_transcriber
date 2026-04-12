@@ -14,11 +14,12 @@ from typing import Callable
 
 @dataclass
 class EngineConfig:
-    engine_name: str = "ollama"                             # "ollama" | "nllb" | "libretranslate"
+    engine_name: str = "ollama"                             # "ollama" | "nllb" | "opus" | "libretranslate"
     api_key: str = ""                                       # klucz DeepL lub LibreTranslate
     libretranslate_url: str = "https://libretranslate.com" # URL instancji LibreTranslate
     nllb_fast_mode: bool = False                           # NLLB: num_beams=1 zamiast 4
-    device: str = "auto"                                   # urządzenie dla NLLB
+    nllb_model: str = "facebook/nllb-200-distilled-600M"  # rozmiar modelu NLLB
+    device: str = "auto"                                   # urządzenie dla NLLB / OPUS
     ollama_url: str = "http://localhost:11434"             # URL serwera Ollama
     ollama_model: str = "mistral:7b"                       # nazwa modelu Ollama
 
@@ -93,7 +94,12 @@ def create_engine(
 
     if config is None or config.engine_name == "nllb":
         fast = config.nllb_fast_mode if config else False
-        return NLLBEngine(source_lang, target_lang, device, fast, log_callback)
+        model = config.nllb_model if config else "facebook/nllb-200-distilled-600M"
+        return NLLBEngine(source_lang, target_lang, device, fast, log_callback, model)
+
+    if config.engine_name == "opus":
+        from core.engines.opus_engine import OpusEngine
+        return OpusEngine(source_lang, target_lang, device, log_callback)
 
     if config.engine_name == "libretranslate":
         from core.engines.libretranslate import LibreTranslateEngine
