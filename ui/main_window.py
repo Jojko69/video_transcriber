@@ -28,6 +28,7 @@ from PyQt6.QtGui import QFont
 
 from core.worker import TranscriptionWorker
 from core.translation_engine import EngineConfig
+from core.subtitle_search_worker import SubtitleSearchWorker
 
 
 # Języki źródłowe (język w pliku wideo) — None = automatyczne wykrywanie przez Whisper
@@ -119,6 +120,11 @@ class MainWindow(QMainWindow):
         self._worker: TranscriptionWorker | None = None
         self._cuda_warning: str | None = None
 
+        # Dane z modułu napisów — ustawiane przez dialog SubtitleDialog
+        self._srt_to_translate: str | None = None   # Ścieżka do SRT do przetłumaczenia
+        self._srt_source_lang:  str | None = None   # Język pobranego SRT (np. "en")
+        self._subtitle_worker: SubtitleSearchWorker | None = None
+
         self._build_ui()
         self._load_engine_settings()
 
@@ -143,6 +149,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._make_header())
         layout.addWidget(self._make_separator())
         layout.addWidget(self._make_file_section())
+        layout.addWidget(self._make_subtitle_section())
         layout.addLayout(self._make_settings_row())
         layout.addWidget(self._make_engine_section())
         layout.addWidget(self._make_output_section())
@@ -193,6 +200,72 @@ class MainWindow(QMainWindow):
         btn.setFixedWidth(150)
         btn.clicked.connect(self._on_browse_file)
         row.addWidget(btn)
+
+        return grp
+
+    def _make_subtitle_section(self) -> QGroupBox:
+        """
+        Sekcja napisów zewnętrznych — klucz API OpenSubtitles + status wyszukiwania.
+
+        Wyszukiwanie uruchamia się automatycznie po wybraniu pliku wideo.
+        Klucz API jest zapisywany do settings.json (tak jak inne klucze).
+        """
+        grp = QGroupBox("Napisy zewnętrzne (OpenSubtitles)")
+        lay = QVBoxLayout(grp)
+        lay.setSpacing(6)
+
+        # ── Wiersz 1: Klucz API ───────────────────────────────────────────
+        key_row = QHBoxLayout()
+        key_row.addWidget(QLabel("Klucz API:"))
+
+        self._txt_osub_key = QLineEdit()
+        self._txt_osub_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_osub_key.setPlaceholderText(
+            "Darmowy klucz na opensubtitles.com/en/consumers"
+        )
+        self._txt_osub_key.setToolTip(
+            "Klucz API OpenSubtitles — bezpłatny po rejestracji na opensubtitles.com.\n"
+            "Limit: 5 pobrań / dzień (bezpłatne konto).\n"
+            "Wyszukiwanie jest nieograniczone."
+        )
+        # Wczytaj zapisany klucz
+        from utils.api_key_store import get_api_key
+        self._txt_osub_key.setText(get_api_key("opensubtitles"))
+        key_row.addWidget(self._txt_osub_key, stretch=1)
+
+        btn_save_key = QPushButton("Zapisz")
+        btn_save_key.setFixedWidth(65)
+        btn_save_key.setToolTip("Zapisz klucz API do ustawień aplikacji")
+        btn_save_key.clicked.connect(self._on_save_osub_key)
+        key_row.addWidget(btn_save_key)
+        lay.addLayout(key_row)
+
+        # ── Wiersz 2: Status + przyciski ─────────────────────────────────
+        status_row = QHBoxLayout()
+
+        self._lbl_subtitle_status = QLabel("Wybierz plik wideo, aby automatycznie wyszukać napisy.")
+        self._lbl_subtitle_status.setStyleSheet("color: #888; font-size: 10px;")
+        self._lbl_subtitle_status.setWordWrap(True)
+        status_row.addWidget(self._lbl_subtitle_status, stretch=1)
+
+        self._btn_show_subtitles = QPushButton("📋  Pokaż wyniki")
+        self._btn_show_subtitles.setFixedWidth(130)
+        self._btn_show_subtitles.setEnabled(False)
+        self._btn_show_subtitles.setToolTip("Otwórz okno z wynikami wyszukiwania napisów")
+        self._btn_show_subtitles.clicked.connect(self._on_show_subtitle_dialog)
+        status_row.addWidget(self._btn_show_subtitles)
+
+        self._btn_search_subtitles = QPushButton("🔍  Szukaj ponownie")
+        self._btn_search_subtitles.setFixedWidth(140)
+        self._btn_search_subtitles.setEnabled(False)
+        self._btn_search_subtitles.setToolTip("Wyszukaj napisy ponownie dla wybranego pliku")
+        self._btn_search_subtitles.clicked.connect(self._on_search_subtitles_manual)
+        status_row.addWidget(self._btn_search_subtitles)
+
+        lay.addLayout(status_row)
+
+        # Przechowaj ostatnie wyniki wyszukiwania żeby można je było pokazać ponownie
+        self._last_subtitle_results: list = []
 
         return grp
 
@@ -653,6 +726,138 @@ class MainWindow(QMainWindow):
         self._log(f"Wybrano plik: <b>{Path(path).name}</b>")
         self._log(f"Ścieżka: {path}")
 
+        # Wyczyść poprzedni wynik SRT przy zmianie pliku
+        self._srt_to_translate = None
+        self._srt_source_lang  = None
+        self._last_subtitle_results = []
+        self._btn_show_subtitles.setEnabled(False)
+        self._btn_search_subtitles.setEnabled(True)
+
+        # Automatycznie wyszukaj napisy jeśli klucz API jest skonfigurowany
+        self._start_subtitle_search()
+
+    def _start_subtitle_search(self) -> None:
+        """Uruchamia wyszukiwanie napisów w tle (jeśli klucz API jest ustawiony)."""
+        api_key = self._txt_osub_key.text().strip()
+        if not api_key:
+            self._lbl_subtitle_status.setText(
+                "Brak klucza API — wpisz klucz OpenSubtitles powyżej, aby wyszukiwać napisy."
+            )
+            return
+        if not self._video_path:
+            return
+
+        # Zatrzymaj poprzednie wyszukiwanie jeśli trwa
+        if self._subtitle_worker and self._subtitle_worker.isRunning():
+            self._subtitle_worker.terminate()
+            self._subtitle_worker.wait()
+
+        filename = Path(self._video_path).stem
+        self._lbl_subtitle_status.setText(f"🔍 Szukam napisów dla: {filename}…")
+        self._btn_show_subtitles.setEnabled(False)
+
+        self._subtitle_worker = SubtitleSearchWorker(
+            filename  = filename,
+            api_key   = api_key,
+            languages = ["pl", "en"],
+            parent    = self,
+        )
+        self._subtitle_worker.results_signal.connect(self._on_subtitles_found)
+        self._subtitle_worker.error_signal.connect(self._on_subtitle_search_error)
+        self._subtitle_worker.start()
+
+    def _on_subtitles_found(self, results: list) -> None:
+        """Wywoływana gdy wyszukiwanie zakończy się wynikami."""
+        self._last_subtitle_results = results
+
+        if not results:
+            self._lbl_subtitle_status.setText(
+                "Nie znaleziono napisów dla tego pliku. Zostanie użyta transkrypcja Whisper."
+            )
+            self._lbl_subtitle_status.setStyleSheet("color: #888; font-size: 10px;")
+            self._btn_show_subtitles.setEnabled(False)
+            return
+
+        # Podsumowanie znalezionych napisów
+        pl_count = sum(1 for r in results if r.language == "pl")
+        en_count = sum(1 for r in results if r.language == "en")
+        parts = []
+        if pl_count:
+            parts.append(f"🇵🇱 {pl_count} polsk{'i' if pl_count == 1 else 'ich'}")
+        if en_count:
+            parts.append(f"🇬🇧 {en_count} angielski{'ch' if en_count != 1 else ''}")
+        other = len(results) - pl_count - en_count
+        if other:
+            parts.append(f"+ {other} inne")
+
+        summary = "  |  ".join(parts)
+        color = "#7ddd7d" if pl_count else "#7db3ff"
+        self._lbl_subtitle_status.setText(f"Znaleziono: {summary}   — kliknij '📋 Pokaż wyniki'")
+        self._lbl_subtitle_status.setStyleSheet(f"color: {color}; font-size: 10px;")
+        self._btn_show_subtitles.setEnabled(True)
+        self._log(
+            f'<span style="color:{color}">🔍 Napisy: znaleziono {len(results)} wyników '
+            f'({summary})</span>'
+        )
+
+        # Jeśli są polskie napisy — automatycznie otwórz dialog (użytkownik musi zobaczyć)
+        if pl_count:
+            self._on_show_subtitle_dialog()
+
+    def _on_subtitle_search_error(self, msg: str) -> None:
+        """Wywoływana gdy wyszukiwanie zakończy się błędem."""
+        self._lbl_subtitle_status.setText(f"Błąd wyszukiwania: {msg[:120]}")
+        self._lbl_subtitle_status.setStyleSheet("color: #ff9966; font-size: 10px;")
+        self._log(f'<span style="color:#ff9966">⚠ Wyszukiwanie napisów: {msg}</span>')
+
+    def _on_show_subtitle_dialog(self) -> None:
+        """Otwiera dialog z wynikami wyszukiwania napisów."""
+        if not self._last_subtitle_results:
+            return
+        from ui.subtitle_dialog import SubtitleDialog
+
+        out_dir = self._output_dir or str(Path(self._video_path).parent)
+        dlg = SubtitleDialog(
+            parent      = self,
+            results     = self._last_subtitle_results,
+            video_stem  = Path(self._video_path).stem,
+            output_dir  = out_dir,
+            api_key     = self._txt_osub_key.text().strip(),
+        )
+        dlg.exec()
+
+        # Sprawdź czy użytkownik wybrał tłumaczenie pobranego SRT
+        if dlg.translation_path:
+            self._srt_to_translate = dlg.translation_path
+            self._srt_source_lang  = dlg.translation_lang
+            self._lbl_subtitle_status.setText(
+                f"📥 Tryb: tłumaczenie pobranego SRT "
+                f"({Path(dlg.translation_path).name})"
+            )
+            self._lbl_subtitle_status.setStyleSheet("color: #7db3ff; font-size: 10px;")
+            self._log(
+                f'<span style="color:#7db3ff">📥 Będzie tłumaczony pobrany SRT: '
+                f'<b>{Path(dlg.translation_path).name}</b>'
+                f' (pomiń Whisper)</span>'
+            )
+        else:
+            # Użytkownik pominął lub pobrał PL — resetuj tryb SRT jeśli był ustawiony
+            if self._srt_to_translate:
+                self._srt_to_translate = None
+                self._srt_source_lang  = None
+                self._log("ℹ Powrót do trybu transkrypcji Whisper")
+
+    def _on_search_subtitles_manual(self) -> None:
+        """Ręczne ponowne wyszukiwanie napisów."""
+        self._start_subtitle_search()
+
+    def _on_save_osub_key(self) -> None:
+        """Zapisuje klucz API OpenSubtitles do ustawień."""
+        from utils.api_key_store import set_api_key
+        key = self._txt_osub_key.text().strip()
+        set_api_key("opensubtitles", key)
+        self._log("✓ Klucz API OpenSubtitles zapisany")
+
     def _on_browse_output(self) -> None:
         folder = QFileDialog.getExistingDirectory(
             self, "Wybierz folder docelowy", self._output_dir or ""
@@ -740,31 +945,54 @@ class MainWindow(QMainWindow):
             "ollama_model":        engine_cfg.ollama_model,
         })
 
-        src_display = src_lang_name if src_lang_code else "Auto-detect"
+        src_display  = src_lang_name if src_lang_code else "Auto-detect"
         engine_label = list(TRANSLATION_ENGINES.keys())[engine_idx]
         self._log("─" * 50)
-        self._log(f"Start: <b>{Path(self._video_path).name}</b>")
-        self._log(
-            f"Whisper: {model_name} | "
-            f"Źródło: {src_display} | "
-            f"Cel: {tgt_lang_name} | "
-            f"Urządzenie: {device.upper()} | "
-            f"Formaty: {', '.join(f.upper() for f in formats)}"
-        )
-        self._log(f"Silnik tłumaczenia: {engine_label}")
 
         self._lock_ui()
 
-        self._worker = TranscriptionWorker(
-            video_path    = self._video_path,
-            source_lang   = src_lang_code,
-            target_lang   = tgt_lang_code,
-            whisper_model = model_name,
-            device        = device,
-            output_dir    = out_dir,
-            formats       = formats,
-            engine_config = engine_cfg,
-        )
+        # ── Tryb: tłumaczenie pobranego SRT (bez Whispera) ───────────────
+        if self._srt_to_translate:
+            from core.srt_translation_worker import SrtTranslationWorker
+            srt_name = Path(self._srt_to_translate).name
+            self._log(f"Start (tryb SRT): <b>{srt_name}</b> → {tgt_lang_name}")
+            self._log(
+                f"Silnik: {engine_label} | "
+                f"Cel: {tgt_lang_name} | "
+                f"Urządzenie: {device.upper()} | "
+                f"Formaty: {', '.join(f.upper() for f in formats)}"
+            )
+            self._worker = SrtTranslationWorker(
+                srt_path      = self._srt_to_translate,
+                source_lang   = self._srt_source_lang or "en",
+                target_lang   = tgt_lang_code,
+                engine_config = engine_cfg,
+                device        = device,
+                output_dir    = out_dir,
+                formats       = formats,
+            )
+        # ── Tryb normalny: transkrypcja Whisper ──────────────────────────
+        else:
+            self._log(f"Start: <b>{Path(self._video_path).name}</b>")
+            self._log(
+                f"Whisper: {model_name} | "
+                f"Źródło: {src_display} | "
+                f"Cel: {tgt_lang_name} | "
+                f"Urządzenie: {device.upper()} | "
+                f"Formaty: {', '.join(f.upper() for f in formats)}"
+            )
+            self._log(f"Silnik tłumaczenia: {engine_label}")
+            self._worker = TranscriptionWorker(
+                video_path    = self._video_path,
+                source_lang   = src_lang_code,
+                target_lang   = tgt_lang_code,
+                whisper_model = model_name,
+                device        = device,
+                output_dir    = out_dir,
+                formats       = formats,
+                engine_config = engine_cfg,
+            )
+
         self._worker.progress_signal.connect(self._progress.setValue)
         self._worker.status_signal.connect(self._lbl_status.setText)
         self._worker.log_signal.connect(self._log)

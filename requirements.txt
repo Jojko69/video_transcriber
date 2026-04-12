@@ -20,5 +20,8 @@ pyqtdarktheme>=2.1.0
 requests>=2.31.0        # LibreTranslate REST API
 deepl>=1.18.0           # DeepL API (klucz darmowy: 500K znaków/miesiąc)
 
+# ── Napisy zewnętrzne ─────────────────────────────────────────────────────────
+# requests już jest jako zależność transformers — OpenSubtitles używa urllib (wbudowane)
+
 # ── Narzędzia ─────────────────────────────────────────────────────────────────
 numpy>=1.24.0
