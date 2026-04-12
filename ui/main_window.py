@@ -757,13 +757,18 @@ class MainWindow(QMainWindow):
         self._btn_show_subtitles.setEnabled(False)
 
         self._subtitle_worker = SubtitleSearchWorker(
-            filename  = filename,
-            api_key   = api_key,
-            languages = ["pl", "en"],
-            parent    = self,
+            video_path = self._video_path,
+            api_key    = api_key,
+            languages  = ["pl", "en"],
+            parent     = self,
         )
         self._subtitle_worker.results_signal.connect(self._on_subtitles_found)
         self._subtitle_worker.error_signal.connect(self._on_subtitle_search_error)
+        self._subtitle_worker.hash_computed.connect(
+            lambda h: self._log(
+                f'<span style="color:#555">🔑 Hash pliku: {h}</span>'
+            )
+        )
         self._subtitle_worker.start()
 
     def _on_subtitles_found(self, results: list) -> None:

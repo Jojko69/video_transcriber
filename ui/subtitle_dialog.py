@@ -2,31 +2,59 @@
 Dialog wyszukiwania i pobierania napisów zewnętrznych.
 
 Wyświetla wyniki z OpenSubtitles API w formie tabeli.
-Użytkownik może pobrać dowolny zestaw napisów lub pominąć ten krok.
+Wyniki z dokładnym dopasowaniem po hashu pliku są oznaczone 🎯 i trafiają na górę.
 
-Po pobraniu angielskich napisów dialog pyta o tryb dalszego działania:
-  ● Przetłumacz pobrany SRT (pomiń Whispera)
-  ● Transkrypcja od nowa przez Whisper
+WAŻNE: Pobieranie SRT odbywa się w osobnym wątku Qt (_DownloadWorker) —
+nigdy nie blokujemy głównego wątku UI, co zapobiega zamrożeniu / zamknięciu aplikacji.
 
-Atrybuty publiczne po zamknięciu:
-  translation_path (str | None): Ścieżka do SRT jeśli wybrano tłumaczenie pliku.
+Atrybuty publiczne po zamknięciu dialogu:
+  translation_path (str | None): Ścieżka do SRT jeśli wybrano "przetłumacz SRT".
   translation_lang (str | None): Kod ISO 639-1 języka pobranego SRT (np. "en").
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QFont, QColor
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QTableWidget, QTableWidgetItem,
-    QHeaderView, QFrame, QApplication, QMessageBox,
+    QHeaderView, QFrame, QMessageBox,
     QRadioButton, QButtonGroup, QGroupBox,
 )
 
 from core.subtitle_finder import OpenSubtitlesFinder, SubtitleResult
 
+
+# ── Wątek pobierający plik SRT ────────────────────────────────────────────────
+
+class _DownloadWorker(QThread):
+    """
+    Pobiera plik SRT w osobnym wątku — GUI nie zamarza.
+
+    Sygnały:
+        success(str, str, object): (srt_content, file_name, remaining_downloads)
+        failed(str):               komunikat błędu
+    """
+    success = pyqtSignal(str, str, object)  # content, file_name, remaining (int|None)
+    failed  = pyqtSignal(str)
+
+    def __init__(self, api_key: str, file_id: int, parent=None) -> None:
+        super().__init__(parent)
+        self._api_key = api_key
+        self._file_id = file_id
+
+    def run(self) -> None:
+        try:
+            finder = OpenSubtitlesFinder(api_key=self._api_key)
+            content, file_name, remaining = finder.download_srt(self._file_id)
+            self.success.emit(content, file_name, remaining)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+# ── Główny dialog ─────────────────────────────────────────────────────────────
 
 class SubtitleDialog(QDialog):
     """
@@ -52,14 +80,15 @@ class SubtitleDialog(QDialog):
         self._video_stem = video_stem
         self._output_dir = output_dir
         self._api_key    = api_key
+        self._dl_worker: _DownloadWorker | None = None  # trzymamy referencję
 
-        # Publiczny wynik — ustawiany przez _on_download
+        # Publiczny wynik — ustawiany w _handle_en_download
         self.translation_path: str | None = None
         self.translation_lang: str | None = None
 
         self.setWindowTitle("Napisy zewnętrzne — OpenSubtitles")
-        self.setMinimumSize(780, 480)
-        self.resize(860, 520)
+        self.setMinimumSize(820, 480)
+        self.resize(900, 540)
         self.setModal(True)
 
         self._build_ui()
@@ -71,45 +100,52 @@ class SubtitleDialog(QDialog):
         lay.setSpacing(10)
         lay.setContentsMargins(16, 16, 16, 16)
 
-        # Nagłówek z zapytaniem
-        cleaned = _make_query_label(self._video_stem)
-        lbl = QLabel(f"Wyniki wyszukiwania dla: <b>{cleaned}</b>")
+        # Nagłówek
+        lbl = QLabel(f"Wyniki wyszukiwania dla: <b>{_shorten(self._video_stem)}</b>")
         lbl.setFont(QFont("Segoe UI", 10))
         lay.addWidget(lbl)
 
-        # Banner — polskie napisy znalezione
-        has_pl = any(r.language == "pl" for r in self._results)
-        if has_pl:
-            lay.addWidget(self._make_pl_banner())
+        # Informacja o oznaczeniu 🎯
+        has_hash = any(r.hash_match for r in self._results)
+        has_pl   = any(r.language == "pl" for r in self._results)
 
-        # Tabela wyników
+        if has_hash:
+            lay.addWidget(self._make_info_banner(
+                "🎯  Wyniki z 'dopasowanie' to napisy precyzyjnie dopasowane do "
+                "Twojego pliku wideo (wg hash). Są najbardziej wiarygodne.",
+                color="#1a2a3a", border="#3d6a9d", text="#7db3ff",
+            ))
+        if has_pl:
+            lay.addWidget(self._make_info_banner(
+                "✅  Znaleziono napisy polskie — możliwe, że tłumaczenie nie jest "
+                "potrzebne. Możesz je pobrać i od razu używać.",
+                color="#1a3a1a", border="#3d7a3d", text="#7ddd7d",
+            ))
+
         lay.addWidget(self._make_table(), stretch=1)
 
-        # Separator
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
         sep.setFrameShadow(QFrame.Shadow.Sunken)
         lay.addWidget(sep)
 
-        # Przyciski dolne
         lay.addLayout(self._make_bottom_buttons())
 
-    def _make_pl_banner(self) -> QLabel:
-        banner = QLabel(
-            "✅  Znaleziono napisy polskie — możliwe, że tłumaczenie nie jest potrzebne. "
-            "Możesz je pobrać i od razu używać."
+    def _make_info_banner(self, text: str, color: str, border: str, txt_color: str) -> QLabel:
+        lbl = QLabel(text)
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet(
+            f"QLabel {{ background-color: {color}; color: {txt_color}; "
+            f"border: 1px solid {border}; border-radius: 4px; "
+            f"padding: 7px 12px; font-size: 10px; }}"
         )
-        banner.setWordWrap(True)
-        banner.setStyleSheet(
-            "QLabel { background-color: #1a3a1a; color: #7ddd7d; "
-            "border: 1px solid #3d7a3d; border-radius: 4px; "
-            "padding: 8px 12px; font-size: 10px; }"
-        )
-        return banner
+        return lbl
 
     def _make_table(self) -> QTableWidget:
-        self._table = QTableWidget(len(self._results), 4)
-        self._table.setHorizontalHeaderLabels(["Język", "Tytuł", "Pobrań", "Akcja"])
+        self._table = QTableWidget(len(self._results), 5)
+        self._table.setHorizontalHeaderLabels(
+            ["Dopasowanie", "Język", "Tytuł", "Pobrań", "Akcja"]
+        )
         self._table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
@@ -124,44 +160,59 @@ class SubtitleDialog(QDialog):
 
         hdr = self._table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
 
         self._download_buttons: list[QPushButton] = []
 
         for row, result in enumerate(self._results):
             self._table.setRowHeight(row, 32)
 
-            # Język
+            # Kolumna 0: wskaźnik dopasowania hasha
+            match_item = QTableWidgetItem("🎯 hash" if result.hash_match else "—")
+            match_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if result.hash_match:
+                match_item.setForeground(QColor("#7db3ff"))
+                match_item.setToolTip(
+                    "Dokładne dopasowanie — ten plik SRT pochodzi z identycznej "
+                    "wersji wideo co Twój plik."
+                )
+            else:
+                match_item.setForeground(QColor("#555"))
+                match_item.setToolTip("Dopasowanie po nazwie — może pasować do innych wydań")
+            self._table.setItem(row, 0, match_item)
+
+            # Kolumna 1: język
             lang_item = QTableWidgetItem(result.lang_display)
             lang_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             if result.language == "pl":
                 lang_item.setForeground(QColor("#7ddd7d"))
             elif result.language == "en":
                 lang_item.setForeground(QColor("#7db3ff"))
-            self._table.setItem(row, 0, lang_item)
+            self._table.setItem(row, 1, lang_item)
 
-            # Tytuł (skrócony jeśli długi)
+            # Kolumna 2: tytuł + rok
             title_text = result.title
             if result.year:
                 title_text += f" ({result.year})"
             title_item = QTableWidgetItem(title_text)
-            title_item.setToolTip(result.file_name)
-            self._table.setItem(row, 1, title_item)
+            title_item.setToolTip(result.file_name)  # pełna nazwa pliku w tooltip
+            self._table.setItem(row, 2, title_item)
 
-            # Liczba pobrań
+            # Kolumna 3: liczba pobrań
             dl_item = QTableWidgetItem(f"{result.download_count:,}".replace(",", "\u202f"))
             dl_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             dl_item.setForeground(QColor("#aaaaaa"))
-            self._table.setItem(row, 2, dl_item)
+            self._table.setItem(row, 3, dl_item)
 
-            # Przycisk pobierania
+            # Kolumna 4: przycisk pobierania
             btn = QPushButton("↓ Pobierz")
             btn.setFixedSize(90, 26)
             btn.setProperty("row", row)
             btn.clicked.connect(self._on_download_clicked)
-            self._table.setCellWidget(row, 3, btn)
+            self._table.setCellWidget(row, 4, btn)
             self._download_buttons.append(btn)
 
         return self._table
@@ -169,78 +220,105 @@ class SubtitleDialog(QDialog):
     def _make_bottom_buttons(self) -> QHBoxLayout:
         row = QHBoxLayout()
 
-        info = QLabel("Możesz pobrać napisy lub pominąć ten krok i kontynuować normalnie.")
+        info = QLabel(
+            "Możesz pobrać napisy lub pominąć ten krok i kontynuować transkrypcją Whisper."
+        )
         info.setStyleSheet("color: #888; font-size: 9px;")
         row.addWidget(info, stretch=1)
 
         btn_skip = QPushButton("Pomiń — kontynuuj bez napisów")
-        btn_skip.setFixedWidth(220)
+        btn_skip.setFixedWidth(230)
         btn_skip.clicked.connect(self.reject)
         row.addWidget(btn_skip)
 
         return row
 
-    # ─────────────────────────── obsługa zdarzeń ─────────────────────────────
+    # ─────────────────────────── obsługa pobierania ──────────────────────────
 
     def _on_download_clicked(self) -> None:
+        """Uruchamia pobieranie w osobnym wątku — GUI nie zamarza."""
         btn: QPushButton = self.sender()
         row = btn.property("row")
         result = self._results[row]
 
-        # Zablokuj wszystkie przyciski podczas pobierania
+        # Zablokuj wszystkie przyciski na czas pobierania
         self._set_buttons_enabled(False)
         btn.setText("Pobieranie…")
-        QApplication.processEvents()
 
-        try:
-            finder = OpenSubtitlesFinder(api_key=self._api_key)
-            srt_content, file_name, remaining = finder.download_srt(result.file_id)
-        except Exception as exc:
-            QMessageBox.critical(self, "Błąd pobierania", str(exc))
-            self._set_buttons_enabled(True)
-            btn.setText("↓ Pobierz")
-            return
+        # Uruchom pobieranie w tle
+        self._dl_worker = _DownloadWorker(
+            api_key = self._api_key,
+            file_id = result.file_id,
+            parent  = self,
+        )
+        # Przekazujemy dane wynikowego wiersza przez lambdy
+        self._dl_worker.success.connect(
+            lambda content, fname, rem, r=result, b=btn:
+                self._on_download_success(content, fname, rem, r, b)
+        )
+        self._dl_worker.failed.connect(
+            lambda msg, b=btn: self._on_download_failed(msg, b)
+        )
+        self._dl_worker.start()
 
-        # Zapisz plik SRT do folderu docelowego
-        save_path = self._save_srt(srt_content, result.language)
+    def _on_download_success(
+        self,
+        content:   str,
+        file_name: str,
+        remaining: object,
+        result:    SubtitleResult,
+        btn:       QPushButton,
+    ) -> None:
+        """Wywoływane z wątku UI gdy pobieranie się powiedzie."""
+        save_path = self._save_srt(content, result.language)
+
         btn.setText("✓ Pobrano")
         btn.setEnabled(False)
         btn.setStyleSheet("QPushButton { color: #7ddd7d; }")
 
-        # Pokaż info o pozostałych pobraniach
-        remaining_info = f" (pozostało dziś: {remaining} pobrań)" if remaining is not None else ""
+        # Odblokuj pozostałe przyciski (ten pozostaje wyłączony)
         self._set_buttons_enabled(True)
-        btn.setEnabled(False)  # ten przycisk pozostaje wyłączony
+        btn.setEnabled(False)
+
+        remaining_info = (
+            f"Pozostało dziś: {remaining} pobrań" if remaining is not None else ""
+        )
 
         if result.language == "pl":
             self._handle_pl_download(save_path, remaining_info)
         else:
             self._handle_en_download(save_path, result.language, remaining_info)
 
+    def _on_download_failed(self, msg: str, btn: QPushButton) -> None:
+        """Wywoływane z wątku UI gdy pobieranie się nie powiedzie."""
+        QMessageBox.critical(self, "Błąd pobierania", msg)
+        self._set_buttons_enabled(True)
+        btn.setText("↓ Pobierz")
+
     def _handle_pl_download(self, save_path: str, remaining_info: str) -> None:
-        """Po pobraniu polskich napisów — informuj, nie wymuszaj żadnego trybu."""
-        QMessageBox.information(
-            self,
-            "Pobrano napisy polskie",
-            f"Napisy polskie zostały zapisane:\n{save_path}"
-            f"\n\n{remaining_info.strip()}"
-            f"\n\nMożesz zamknąć to okno i kliknąć '▶ Rozpocznij' jeśli chcesz"
-            f"\nmimo to uruchomić transkrypcję i tłumaczenie.",
+        """Po pobraniu polskich napisów — informuj, nie wymuszaj dalszego pipeline'u."""
+        msg = f"Napisy polskie zostały zapisane:\n{save_path}"
+        if remaining_info:
+            msg += f"\n\n{remaining_info}"
+        msg += (
+            "\n\nMożesz zamknąć to okno — plik jest gotowy do użycia.\n"
+            "Kliknij '▶ Rozpocznij', jeśli chcesz mimo to uruchomić transkrypcję."
         )
+        QMessageBox.information(self, "Pobrano napisy polskie", msg)
 
     def _handle_en_download(self, save_path: str, lang: str, remaining_info: str) -> None:
-        """Po pobraniu angielskich napisów — zapytaj o tryb."""
+        """Po pobraniu napisów w innym języku — zapytaj o tryb."""
         dlg = _ModeChoiceDialog(self, save_path, lang, remaining_info)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             if dlg.chosen_mode == "translate_srt":
                 self.translation_path = save_path
                 self.translation_lang = lang
-                self.accept()  # Zamknij dialog z wynikiem
+                self.accept()  # Zamknij cały dialog z wynikiem
 
     # ─────────────────────────── pomocnicze ──────────────────────────────────
 
     def _save_srt(self, content: str, lang: str) -> str:
-        """Zapisuje pobrany SRT i zwraca ścieżkę do pliku."""
+        """Zapisuje pobrany SRT do folderu docelowego i zwraca ścieżkę."""
         out_dir = Path(self._output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f"{self._video_stem}_{lang}_downloaded.srt"
@@ -248,24 +326,29 @@ class SubtitleDialog(QDialog):
         return str(path)
 
     def _set_buttons_enabled(self, enabled: bool) -> None:
+        """Włącza/wyłącza wszystkie przyciski pobierania (z wyjątkiem już pobranych)."""
         for btn in self._download_buttons:
             if btn.text() != "✓ Pobrano":
                 btn.setEnabled(enabled)
 
+    def closeEvent(self, event) -> None:
+        """Zatrzymuje pobieranie jeśli dialog zostanie zamknięty w trakcie."""
+        if self._dl_worker and self._dl_worker.isRunning():
+            self._dl_worker.terminate()
+            self._dl_worker.wait(2000)
+        super().closeEvent(event)
 
-def _make_query_label(filename: str) -> str:
-    """Skraca bardzo długą nazwę pliku do wyświetlenia w nagłówku."""
-    if len(filename) > 70:
-        return filename[:67] + "…"
-    return filename
+
+def _shorten(text: str, max_len: int = 70) -> str:
+    return text if len(text) <= max_len else text[:max_len - 1] + "…"
 
 
 # ── Dialog wyboru trybu po pobraniu napisów EN ────────────────────────────────
 
 class _ModeChoiceDialog(QDialog):
     """
-    Mały dialog pojawiający się po pobraniu angielskich napisów.
-    Użytkownik decyduje: tłumaczyć SRT czy transkrybować od nowa.
+    Mały dialog pojawiający się po pobraniu napisów w języku innym niż PL.
+    Użytkownik decyduje: tłumaczyć pobrany SRT czy transkrybować od nowa.
     """
 
     def __init__(self, parent, srt_path: str, lang: str, remaining_info: str) -> None:
@@ -282,10 +365,10 @@ class _ModeChoiceDialog(QDialog):
 
         # Informacja o pobranym pliku
         file_name = Path(srt_path).name
-        info = QLabel(
-            f"Pobrano napisy: <b>{file_name}</b>"
-            + (f"<br><span style='color:#aaa; font-size:9px'>{remaining_info.strip()}</span>" if remaining_info else "")
-        )
+        info_text = f"Pobrano napisy: <b>{file_name}</b>"
+        if remaining_info:
+            info_text += f"<br><span style='color:#aaa; font-size:9px'>{remaining_info}</span>"
+        info = QLabel(info_text)
         info.setWordWrap(True)
         lay.addWidget(info)
 
@@ -307,15 +390,14 @@ class _ModeChoiceDialog(QDialog):
             "Wykonaj transkrypcję od nowa przez Whisper\n"
             "Wolniej, ale własna transkrypcja (zignoruj pobrany plik)"
         )
-
-        self._radio_translate.setChecked(True)  # Domyślnie: tłumacz SRT
-        grp_lay.addWidget(self._radio_translate)
-        grp_lay.addWidget(self._radio_transcribe)
+        self._radio_translate.setChecked(True)
 
         btn_group = QButtonGroup(self)
         btn_group.addButton(self._radio_translate, 0)
         btn_group.addButton(self._radio_transcribe, 1)
 
+        grp_lay.addWidget(self._radio_translate)
+        grp_lay.addWidget(self._radio_transcribe)
         lay.addWidget(grp)
 
         # Przyciski OK / Anuluj
