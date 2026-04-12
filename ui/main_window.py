@@ -238,22 +238,6 @@ class MainWindow(QMainWindow):
         model_lay.addWidget(self._combo_model)
         row.addWidget(model_grp)
 
-        # ── Model NLLB (tłumaczenie) ─────────────────────────────────────
-        nllb_grp = QGroupBox("Model NLLB (tłumaczenie)")
-        nllb_lay = QVBoxLayout(nllb_grp)
-        self._combo_nllb = QComboBox()
-        for name, vram in NLLB_VRAM_INFO.items():
-            self._combo_nllb.addItem(f"{name}  ({vram})")
-        self._combo_nllb.setCurrentIndex(0)  # distilled-600M jako domyślny
-        self._combo_nllb.setToolTip(
-            "Model NLLB-200 do tłumaczenia transkrypcji.\n"
-            "distilled-600M — szybki, mniejszy (~1.2 GB)\n"
-            "distilled-1.3B — lepszy balans jakości i szybkości (~2.6 GB)\n"
-            "1.3B / 3.3B — najwyższa jakość, wymaga dużo VRAM"
-        )
-        nllb_lay.addWidget(self._combo_nllb)
-        row.addWidget(nllb_grp)
-
         # ── Format wyjściowy ─────────────────────────────────────────────
         fmt_grp = QGroupBox("Format wyjściowy")
         fmt_lay = QHBoxLayout(fmt_grp)
@@ -684,18 +668,14 @@ class MainWindow(QMainWindow):
         from utils.model_manager import ModelDownloadWorker
 
         whisper_model = WHISPER_MODELS[self._combo_model.currentIndex()]
-        nllb_key      = list(NLLB_MODELS.keys())[self._combo_nllb.currentIndex()]
-        nllb_model    = NLLB_MODELS[nllb_key]
 
         self._btn_download.setEnabled(False)
         self._btn_download.setText("Pobieranie…")
         self._log("─" * 50)
-        self._log(
-            f"Pobieranie modeli: Whisper <b>{whisper_model}</b> + NLLB <b>{nllb_key}</b>"
-        )
-        self._log("Wymagane połączenie z internetem. Łączny rozmiar może wynosić ~2–8 GB.")
+        self._log(f"Pobieranie modeli: Whisper <b>{whisper_model}</b> + NLLB-200-distilled-600M")
+        self._log("Wymagane połączenie z internetem. Łączny rozmiar: ~7–8 GB.")
 
-        self._dl_worker = ModelDownloadWorker(whisper_model, nllb_model)
+        self._dl_worker = ModelDownloadWorker(whisper_model)
         self._dl_worker.log_signal.connect(self._log)
         self._dl_worker.finished_signal.connect(self._on_download_done)
         self._dl_worker.start()
@@ -728,8 +708,6 @@ class MainWindow(QMainWindow):
         tgt_lang_code = TARGET_LANGUAGES[tgt_lang_name]
 
         model_name  = WHISPER_MODELS[self._combo_model.currentIndex()]
-        nllb_key    = list(NLLB_MODELS.keys())[self._combo_nllb.currentIndex()]
-        nllb_model  = NLLB_MODELS[nllb_key]
         out_dir     = self._output_dir or str(Path(self._video_path).parent)
         formats    = []
         if self._chk_srt.isChecked():
@@ -768,7 +746,6 @@ class MainWindow(QMainWindow):
         self._log(f"Start: <b>{Path(self._video_path).name}</b>")
         self._log(
             f"Whisper: {model_name} | "
-            f"NLLB: {nllb_key} | "
             f"Źródło: {src_display} | "
             f"Cel: {tgt_lang_name} | "
             f"Urządzenie: {device.upper()} | "
@@ -783,7 +760,6 @@ class MainWindow(QMainWindow):
             source_lang   = src_lang_code,
             target_lang   = tgt_lang_code,
             whisper_model = model_name,
-            nllb_model    = nllb_model,
             device        = device,
             output_dir    = out_dir,
             formats       = formats,
