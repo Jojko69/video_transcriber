@@ -156,7 +156,7 @@ class OpusEngine:
         candidates = self._resolve_candidates()
         self._log(
             f"Szukam modelu OPUS-MT dla pary "
-            f"{self._source_iso}→{self._target_iso}…"
+            f"{self._source_iso}->{self._target_iso}..."
         )
 
         # Próbuj każdy kandydat — najpierw lokalny cache, potem sieć
@@ -191,7 +191,7 @@ class OpusEngine:
             self._init_nllb_fallback()
             return
 
-        # Model znaleziony — ładuj właściwy model wagami
+        # Model znaleziony — ładuj wagi
         short = self._model_name.split("/")[-1]
         self._log(f"Ładowanie {short}…")
 
@@ -206,8 +206,8 @@ class OpusEngine:
                 self._device if self._device.startswith("cuda") else "cuda"
             )
 
-        # ── Załaduj wagi modelu ───────────────────────────────────────────────
-        load_kwargs: dict = {"low_cpu_mem_usage": True}
+        # use_safetensors=True — pomija torch.load, ładuje bezpośrednio przez safetensors
+        load_kwargs: dict = {"low_cpu_mem_usage": True, "use_safetensors": True}
 
         if self._actual_dev != "cpu":
             try:
