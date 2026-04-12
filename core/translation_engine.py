@@ -101,6 +101,23 @@ def create_engine(
         from core.engines.opus_engine import OpusEngine
         return OpusEngine(source_lang, target_lang, device, log_callback)
 
+    if config.engine_name == "deepl":
+        from core.engines.deepl_engine import DeepLEngine
+        if not config.api_key:
+            log_callback("⚠ Brak klucza API DeepL — przejdź do ustawień silnika i zapisz klucz. Fallback do NLLB offline.")
+            return NLLBEngine(source_lang, target_lang, device, False, log_callback)
+        engine = DeepLEngine(
+            api_key=config.api_key,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            log_callback=log_callback,
+        )
+        if engine.is_available():
+            log_callback("DeepL dostepny i autoryzowany — uzywam tłumaczenia online")
+            return engine
+        log_callback("⚠ DeepL niedostepny (bledny klucz lub brak sieci) — fallback do NLLB offline")
+        return NLLBEngine(source_lang, target_lang, device, False, log_callback)
+
     if config.engine_name == "libretranslate":
         from core.engines.libretranslate import LibreTranslateEngine
         engine = LibreTranslateEngine(

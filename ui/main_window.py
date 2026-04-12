@@ -105,6 +105,7 @@ TRANSLATION_ENGINES: dict[str, str] = {
     "OPUS-MT (offline, Helsinki-NLP, ~300 MB/parę)":           "opus",
     "NLLB-200 (offline, bez klucza)":                          "nllb",
     "LibreTranslate (online, bez klucza lub darmowy klucz)":   "libretranslate",
+    "DeepL (online, darmowy klucz — 500K znaków/miesiąc)":    "deepl",
 }
 
 # Dostępne rozmiary modeli NLLB-200
@@ -495,6 +496,27 @@ class MainWindow(QMainWindow):
         self._lt_row.setVisible(False)
         lay.addWidget(self._lt_row)
 
+        # ── Wiersz 2b: klucz DeepL (widoczny gdy wybrano DeepL) ──────────
+        self._deepl_row = QWidget()
+        deepl_lay = QHBoxLayout(self._deepl_row)
+        deepl_lay.setContentsMargins(0, 0, 0, 0)
+        deepl_lay.addWidget(QLabel("Klucz API DeepL:"))
+        self._txt_deepl_key = QLineEdit()
+        self._txt_deepl_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_deepl_key.setPlaceholderText("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx")
+        self._txt_deepl_key.setToolTip(
+            "Klucz API DeepL Free — uzyskasz go bezplatnie na deepl.com/pro.\n"
+            "Darmowy plan: 500 000 znakow/miesiac.\n"
+            "Klucze Free koncza sie na ':fx' (np. abc123...:fx)."
+        )
+        deepl_lay.addWidget(self._txt_deepl_key, stretch=3)
+        btn_save_deepl = QPushButton("Zapisz")
+        btn_save_deepl.setFixedWidth(70)
+        btn_save_deepl.clicked.connect(self._on_save_deepl_key)
+        deepl_lay.addWidget(btn_save_deepl)
+        self._deepl_row.setVisible(False)
+        lay.addWidget(self._deepl_row)
+
         # ── Wiersz 3: ustawienia Ollama (widoczny gdy wybrano Ollama) ─────
         self._ollama_row = QWidget()
         ollama_lay = QHBoxLayout(self._ollama_row)
@@ -546,6 +568,7 @@ class MainWindow(QMainWindow):
         engine_id = list(TRANSLATION_ENGINES.values())[idx]
         self._ollama_row.setVisible(engine_id == "ollama")
         self._lt_row.setVisible(engine_id == "libretranslate")
+        self._deepl_row.setVisible(engine_id == "deepl")
         self._chk_fast_mode.setVisible(engine_id == "nllb")
         self._nllb_row.setVisible(engine_id == "nllb")
 
@@ -569,6 +592,7 @@ class MainWindow(QMainWindow):
         if saved_url:
             self._txt_lt_url.setText(saved_url)
         self._txt_lt_key.setText(get_api_key("libretranslate"))
+        self._txt_deepl_key.setText(get_api_key("deepl"))
         ollama_url = prefs.get("ollama_url", "http://localhost:11434")
         ollama_model = prefs.get("ollama_model", "qwen2.5:3b")
         self._txt_ollama_url.setText(ollama_url)
@@ -593,6 +617,34 @@ class MainWindow(QMainWindow):
         save_engine_preference(prefs)
         set_api_key("libretranslate", self._txt_lt_key.text().strip())
         self._log("✓ Ustawienia LibreTranslate zapisane")
+
+    def _on_save_deepl_key(self) -> None:
+        """Zapisuje klucz API DeepL i weryfikuje czy jest poprawny."""
+        from utils.api_key_store import set_api_key
+        key = self._txt_deepl_key.text().strip()
+        set_api_key("deepl", key)
+        if not key:
+            self._log("✓ Klucz DeepL wyczyszczony")
+            return
+        # Szybka weryfikacja klucza przez API (get_usage — nie zużywa limitu)
+        try:
+            import deepl
+            usage = deepl.Translator(key).get_usage()
+            char_count  = usage.character.count  if usage.character else 0
+            char_limit  = usage.character.limit  if usage.character else 0
+            used_pct    = round(char_count / char_limit * 100, 1) if char_limit else 0
+            self._log(
+                f"✓ Klucz DeepL zapisany i zweryfikowany. "
+                f"Wykorzystanie: {char_count:,} / {char_limit:,} zn. ({used_pct}%)"
+            )
+        except ImportError:
+            set_api_key("deepl", key)
+            self._log("✓ Klucz DeepL zapisany (brak biblioteki deepl — weryfikacja pominięta)")
+        except Exception as exc:
+            self._log(
+                f"⚠ Klucz DeepL zapisany, ale weryfikacja nie powiodła się: {exc}\n"
+                "  Sprawdź czy klucz jest poprawny i czy masz połączenie z internetem."
+            )
 
     def _cleanup_ollama_vram(self) -> None:
         """
@@ -967,9 +1019,15 @@ class MainWindow(QMainWindow):
         engine_idx = self._combo_engine.currentIndex()
         engine_id  = list(TRANSLATION_ENGINES.values())[engine_idx]
         nllb_model_id = list(NLLB_MODELS.values())[self._combo_nllb_model.currentIndex()]
+        # Klucz API: DeepL lub LibreTranslate (zależnie od wybranego silnika)
+        api_key = (
+            self._txt_deepl_key.text().strip()
+            if engine_id == "deepl"
+            else self._txt_lt_key.text().strip()
+        )
         engine_cfg = EngineConfig(
             engine_name        = engine_id,
-            api_key            = self._txt_lt_key.text().strip(),
+            api_key            = api_key,
             libretranslate_url = self._txt_lt_url.text().strip(),
             nllb_fast_mode     = self._chk_fast_mode.isChecked(),
             nllb_model         = nllb_model_id,
