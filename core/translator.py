@@ -82,12 +82,14 @@ class Translator:
         model_name:   str = DEFAULT_MODEL,
         device:       str = "auto",
         log_callback: Callable[[str], None] | None = None,
+        fast_mode: bool = False,
     ) -> None:
         self._source_lang    = source_lang
         self._target_lang    = target_lang
         self._model_name     = model_name
         self._requested_dev  = device
         self._log = log_callback or (lambda msg: None)
+        self._fast_mode      = fast_mode   # True = num_beams=1, ~4x szybciej
         self._model = None
         self._tokenizer = None
         self._device = "cpu"
@@ -283,13 +285,14 @@ class Translator:
 
         target_id = self._get_target_token_id()
 
+        num_beams = 1 if self._fast_mode else 4
         with torch.no_grad():
             output_tokens = self._model.generate(
                 **inputs,
                 forced_bos_token_id=target_id,
                 max_length=MAX_TOKENS,
-                num_beams=4,
-                early_stopping=True,
+                num_beams=num_beams,
+                early_stopping=(num_beams > 1),
             )
 
         return self._tokenizer.batch_decode(output_tokens, skip_special_tokens=True)

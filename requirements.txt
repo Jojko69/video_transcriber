@@ -15,5 +15,10 @@ accelerate>=0.24.0
 PyQt6>=6.6.0
 pyqtdarktheme>=2.1.0
 
+# ── Tłumaczenie online ────────────────────────────────────────────────────────
+# requests jest już zależnością transformers, ale wymieniamy explicite
+requests>=2.31.0        # LibreTranslate REST API
+deepl>=1.18.0           # DeepL API (klucz darmowy: 500K znaków/miesiąc)
+
 # ── Narzędzia ─────────────────────────────────────────────────────────────────
 numpy>=1.24.0

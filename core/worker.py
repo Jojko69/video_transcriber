@@ -3,7 +3,7 @@ Wątek roboczy — orkiestruje pełny pipeline:
 
   Krok 1 (  0–10%): Ekstrakcja audio przez ffmpeg
   Krok 2 ( 10–65%): Transkrypcja przez Whisper (z auto-wykryciem języka jeśli trzeba)
-  Krok 3 ( 65–95%): Tłumaczenie przez NLLB-200
+  Krok 3 ( 65–95%): Tłumaczenie (NLLB offline / LibreTranslate / DeepL)
   Krok 4 ( 95–100%): Zapis SRT / TXT
 
 Przetwarzanie w osobnym wątku Qt (QThread) — GUI pozostaje responsywny.
@@ -16,7 +16,8 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from core.audio_extractor import extract_audio
 from core.transcriber import transcribe
-from core.translator import Translator, whisper_lang_to_nllb
+from core.translator import whisper_lang_to_nllb
+from core.translation_engine import EngineConfig, create_engine
 from core.exporter import export_srt, export_txt
 
 TRANSLATION_BATCH = 24
@@ -76,23 +77,23 @@ class TranscriptionWorker(QThread):
     def __init__(
         self,
         video_path:    str,
-        source_lang:   str | None,   # None = auto-detect
+        source_lang:   str | None,        # None = auto-detect
         target_lang:   str,
         whisper_model: str,
-        nllb_model:    str,          # np. "facebook/nllb-200-distilled-600M"
-        device:        str,          # "auto" | "cpu" | "cuda:0" | "cuda:1" …
+        device:        str,               # "auto" | "cpu" | "cuda:0" | "cuda:1" …
         output_dir:    str,
         formats:       list[str],
+        engine_config: EngineConfig | None = None,   # None = NLLB domyślnie
     ) -> None:
         super().__init__()
         self._video_path    = video_path
         self._source_lang   = source_lang
         self._target_lang   = target_lang
         self._whisper_model = whisper_model
-        self._nllb_model    = nllb_model
         self._device        = device
         self._output_dir    = output_dir
         self._formats       = formats
+        self._engine_config = engine_config
         self._cancel_event  = threading.Event()
 
     def cancel(self) -> None:
@@ -101,8 +102,8 @@ class TranscriptionWorker(QThread):
     # ─────────────────────────── główna pętla ────────────────────────────────
 
     def run(self) -> None:
-        tmp_audio: str | None  = None
-        translator: Translator | None = None
+        tmp_audio: str | None = None
+        engine = None
 
         try:
             # ── KROK 1: Ekstrakcja audio ──────────────────────────────────
@@ -125,28 +126,29 @@ class TranscriptionWorker(QThread):
             if self._cancelled():
                 return
 
-            self._emit(65, f"Transkrypcja gotowa ({len(segments)} seg.) — ładowanie NLLB-200…")
-
             # ── Ustal język źródłowy dla tłumacza ────────────────────────
             # Gdy użytkownik wybrał "Auto-detect", Whisper zwraca wykryty kod
             # (np. "en") — mapujemy go na kod NLLB (np. "eng_Latn")
             nllb_source = whisper_lang_to_nllb(detected_lang)
             self._log(f"Język źródłowy (NLLB): {nllb_source} → {self._target_lang}")
 
+            engine_name = self._engine_config.engine_name if self._engine_config else "nllb"
+            self._emit(65, f"Transkrypcja gotowa ({len(segments)} seg.) — inicjalizacja silnika '{engine_name}'…")
+
             # Zachowaj oryginalne segmenty przed tłumaczeniem
             original_segments = [dict(s) for s in segments]
 
             # ── KROK 3: Tłumaczenie ───────────────────────────────────────
-            translator = Translator(
-                source_lang  = nllb_source,
-                target_lang  = self._target_lang,
-                model_name   = self._nllb_model,
-                device       = self._device,
-                log_callback = self._log,
+            engine = create_engine(
+                config      = self._engine_config,
+                source_lang = nllb_source,
+                target_lang = self._target_lang,
+                device      = self._device,
+                log_callback= self._log,
             )
-            translated_segments = self._translate_with_progress(segments, translator)
-            translator.unload()
-            translator = None
+            translated_segments = self._translate_with_progress(segments, engine)
+            engine.unload()
+            engine = None
 
             if self._cancelled():
                 return
@@ -168,16 +170,16 @@ class TranscriptionWorker(QThread):
         finally:
             if tmp_audio:
                 Path(tmp_audio).unlink(missing_ok=True)
-            if translator is not None:
+            if engine is not None:
                 try:
-                    translator.unload()
+                    engine.unload()
                 except Exception:
                     pass
 
     # ─────────────────────────── prywatne ────────────────────────────────────
 
     def _translate_with_progress(
-        self, segments: list[dict], translator: Translator
+        self, segments: list[dict], translator
     ) -> list[dict]:
         total = len(segments)
         result: list[dict] = []

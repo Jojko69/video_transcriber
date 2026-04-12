@@ -21,12 +21,13 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QFileDialog, QComboBox,
     QProgressBar, QTextEdit, QCheckBox, QGroupBox,
-    QSizePolicy, QFrame, QSpacerItem,
+    QSizePolicy, QFrame, QSpacerItem, QLineEdit,
 )
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
 from core.worker import TranscriptionWorker
+from core.translation_engine import EngineConfig
 
 
 # Języki źródłowe (język w pliku wideo) — None = automatyczne wykrywanie przez Whisper
@@ -86,18 +87,22 @@ WHISPER_VRAM_INFO = {
     "tiny":     "~1 GB VRAM",
 }
 
-# Dostępne modele NLLB-200 (tłumaczenie) z wymaganiami VRAM i rozmiarami
-NLLB_MODELS: dict[str, str] = {
-    "distilled-600M": "facebook/nllb-200-distilled-600M",
-    "distilled-1.3B": "facebook/nllb-200-distilled-1.3B",
-    "1.3B":           "facebook/nllb-200-1.3B",
-    "3.3B":           "facebook/nllb-200-3.3B",
-}
-NLLB_VRAM_INFO: dict[str, str] = {
-    "distilled-600M": "~1.2 GB",
-    "distilled-1.3B": "~2.6 GB",
-    "1.3B":           "~2.6 GB",
-    "3.3B":           "~6.6 GB",
+# Modele Ollama — wyświetlane na liście rozwijanej (edytowalnej)
+OLLAMA_MODELS: list[str] = [
+    "qwen2.5:3b",    # zalecane: ~2 GB VRAM, świetne tłumaczenie
+    "qwen2.5:7b",    # lepsza jakość: ~4.4 GB VRAM
+    "mistral:7b",    # alternatywa: ~4.1 GB VRAM
+    "llama3.2:3b",   # Meta: ~2 GB VRAM
+    "gemma3:2b",     # Google: ~1.5 GB VRAM, bardzo szybki
+    "phi3:mini",     # Microsoft: ~2.3 GB VRAM
+    "qwen2.5:1.5b",  # ultra lekki: ~1 GB VRAM
+]
+
+# Silniki tłumaczenia: etykieta → identyfikator wewnętrzny
+TRANSLATION_ENGINES: dict[str, str] = {
+    "Ollama — lokalny LLM (qwen2.5:3b, Mistral i inne)":      "ollama",
+    "NLLB-200 (offline, bez klucza)":                          "nllb",
+    "LibreTranslate (online, bez klucza lub darmowy klucz)":   "libretranslate",
 }
 
 
@@ -115,11 +120,16 @@ class MainWindow(QMainWindow):
         self._cuda_warning: str | None = None
 
         self._build_ui()
+        self._load_engine_settings()
 
         # Pokaż ostrzeżenie o GPU po zbudowaniu UI (log jest już dostępny)
         if self._cuda_warning:
             for line in self._cuda_warning.strip().splitlines():
                 self._log(f'<span style="color:#ffb347">{line}</span>')
+
+        # Zwolnij modele Ollamy z VRAM po poprzedniej sesji (po 300ms — UI już gotowe)
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(300, self._cleanup_ollama_vram)
 
     # ─────────────────────────── budowanie UI ────────────────────────────────
 
@@ -134,6 +144,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._make_separator())
         layout.addWidget(self._make_file_section())
         layout.addLayout(self._make_settings_row())
+        layout.addWidget(self._make_engine_section())
         layout.addWidget(self._make_output_section())
         layout.addWidget(self._make_separator())
         layout.addLayout(self._make_buttons_row())
@@ -349,6 +360,202 @@ class MainWindow(QMainWindow):
 
         return "GPU niedostępne — sprawdź sterowniki NVIDIA lub zainstaluj PyTorch z CUDA."
 
+    def _make_engine_section(self) -> QGroupBox:
+        """Sekcja wyboru silnika tłumaczenia z opcjami dla każdego silnika."""
+        grp = QGroupBox("Silnik tłumaczenia")
+        lay = QVBoxLayout(grp)
+        lay.setSpacing(6)
+
+        # ── Wiersz 1: wybór silnika + checkbox szybki tryb ────────────────
+        row1 = QHBoxLayout()
+
+        self._combo_engine = QComboBox()
+        for label in TRANSLATION_ENGINES:
+            self._combo_engine.addItem(label)
+        self._combo_engine.setToolTip(
+            "Ollama: lokalny LLM — lepsza jakość tłumaczenia, wymaga pobranego modelu.\n"
+            "NLLB-200: działa w pełni offline po pobraniu modeli (~3 GB).\n"
+            "LibreTranslate: wymaga internetu, bez rejestracji (opcjonalny klucz)."
+        )
+        self._combo_engine.currentIndexChanged.connect(self._on_engine_changed)
+        row1.addWidget(self._combo_engine, stretch=3)
+
+        self._chk_fast_mode = QCheckBox("Szybki tryb (NLLB — mniej dokładny, ~4× szybciej)")
+        self._chk_fast_mode.setToolTip(
+            "Używa num_beams=1 zamiast 4 — znacznie szybszy na CPU,\n"
+            "kosztem nieco gorszej jakości tłumaczenia."
+        )
+        row1.addWidget(self._chk_fast_mode, stretch=2)
+        lay.addLayout(row1)
+
+        # ── Wiersz 2: URL LibreTranslate (widoczny gdy wybrano LT) ───────
+        self._lt_row = QWidget()
+        lt_lay = QHBoxLayout(self._lt_row)
+        lt_lay.setContentsMargins(0, 0, 0, 0)
+        lt_lay.addWidget(QLabel("URL instancji:"))
+        self._txt_lt_url = QLineEdit("https://libretranslate.com")
+        self._txt_lt_url.setPlaceholderText("https://libretranslate.com")
+        self._txt_lt_url.setToolTip(
+            "Adres instancji LibreTranslate. Możesz użyć publicznej\n"
+            "lub własnej (self-hosted). Pole klucza poniżej jest opcjonalne."
+        )
+        lt_lay.addWidget(self._txt_lt_url, stretch=3)
+        lt_lay.addWidget(QLabel("Klucz (opcjonalny):"))
+        self._txt_lt_key = QLineEdit()
+        self._txt_lt_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_lt_key.setPlaceholderText("zostaw puste jeśli nie masz klucza")
+        self._txt_lt_key.setFixedWidth(220)
+        lt_lay.addWidget(self._txt_lt_key)
+        btn_save_lt = QPushButton("Zapisz")
+        btn_save_lt.setFixedWidth(70)
+        btn_save_lt.clicked.connect(self._on_save_lt_settings)
+        lt_lay.addWidget(btn_save_lt)
+        self._lt_row.setVisible(False)
+        lay.addWidget(self._lt_row)
+
+        # ── Wiersz 3: ustawienia Ollama (widoczny gdy wybrano Ollama) ─────
+        self._ollama_row = QWidget()
+        ollama_lay = QHBoxLayout(self._ollama_row)
+        ollama_lay.setContentsMargins(0, 0, 0, 0)
+        ollama_lay.addWidget(QLabel("URL Ollamy:"))
+        self._txt_ollama_url = QLineEdit("http://localhost:11434")
+        self._txt_ollama_url.setPlaceholderText("http://localhost:11434")
+        self._txt_ollama_url.setToolTip(
+            "Adres serwera Ollama. Domyślnie działa lokalnie na porcie 11434.\n"
+            "Zmień tylko jeśli uruchamiasz Ollama na innej maszynie lub porcie."
+        )
+        self._txt_ollama_url.setFixedWidth(200)
+        ollama_lay.addWidget(self._txt_ollama_url)
+        ollama_lay.addWidget(QLabel("Model:"))
+        # Lista popularnych modeli — edytowalna, żeby można wpisać własny
+        self._combo_ollama_model = QComboBox()
+        self._combo_ollama_model.setEditable(True)
+        self._combo_ollama_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        for m in OLLAMA_MODELS:
+            self._combo_ollama_model.addItem(m)
+        self._combo_ollama_model.setCurrentText("qwen2.5:3b")
+        self._combo_ollama_model.setToolTip(
+            "Wybierz model Ollama lub wpisz własny.\n"
+            "Model musi być wcześniej pobrany: ollama pull <nazwa>\n"
+            "Zalecane dla 8 GB VRAM: qwen2.5:3b lub qwen2.5:7b"
+        )
+        self._combo_ollama_model.setFixedWidth(180)
+        ollama_lay.addWidget(self._combo_ollama_model)
+        btn_save_ollama = QPushButton("Zapisz")
+        btn_save_ollama.setFixedWidth(65)
+        btn_save_ollama.clicked.connect(self._on_save_ollama_settings)
+        ollama_lay.addWidget(btn_save_ollama)
+        self._btn_free_vram = QPushButton("🧹 Zwolnij VRAM")
+        self._btn_free_vram.setFixedWidth(120)
+        self._btn_free_vram.setToolTip(
+            "Zamyka Microsoft Edge i zwalnia zajmowaną przez niego pamięć GPU.\n"
+            "Przydatne gdy brakuje VRAM dla modelu Ollama."
+        )
+        self._btn_free_vram.clicked.connect(self._on_free_vram)
+        ollama_lay.addWidget(self._btn_free_vram)
+        ollama_lay.addStretch()
+        self._ollama_row.setVisible(False)
+        lay.addWidget(self._ollama_row)
+
+        return grp
+
+    def _on_engine_changed(self, idx: int) -> None:
+        """Pokazuje/ukrywa pola konfiguracji w zależności od wybranego silnika."""
+        engine_id = list(TRANSLATION_ENGINES.values())[idx]
+        self._ollama_row.setVisible(engine_id == "ollama")
+        self._lt_row.setVisible(engine_id == "libretranslate")
+        self._chk_fast_mode.setVisible(engine_id == "nllb")
+
+    def _load_engine_settings(self) -> None:
+        """Wczytuje zapisane ustawienia silnika przy starcie aplikacji."""
+        from utils.api_key_store import get_api_key, get_engine_preference
+        prefs = get_engine_preference()
+        engine_id = prefs.get("engine", "ollama")
+        for i, eid in enumerate(TRANSLATION_ENGINES.values()):
+            if eid == engine_id:
+                self._combo_engine.setCurrentIndex(i)
+                break
+        self._chk_fast_mode.setChecked(prefs.get("nllb_fast", False))
+        saved_url = prefs.get("libretranslate_url", "https://libretranslate.com")
+        if saved_url:
+            self._txt_lt_url.setText(saved_url)
+        self._txt_lt_key.setText(get_api_key("libretranslate"))
+        ollama_url = prefs.get("ollama_url", "http://localhost:11434")
+        ollama_model = prefs.get("ollama_model", "qwen2.5:3b")
+        self._txt_ollama_url.setText(ollama_url)
+        self._combo_ollama_model.setCurrentText(ollama_model)
+        # Wywołaj raz ręcznie żeby pokazać/ukryć odpowiednie wiersze
+        self._on_engine_changed(self._combo_engine.currentIndex())
+
+    def _on_save_ollama_settings(self) -> None:
+        """Zapisuje URL i nazwę modelu Ollama."""
+        from utils.api_key_store import save_engine_preference, get_engine_preference
+        prefs = get_engine_preference()
+        prefs["ollama_url"]   = self._txt_ollama_url.text().strip() or "http://localhost:11434"
+        prefs["ollama_model"] = self._combo_ollama_model.currentText().strip() or "qwen2.5:3b"
+        save_engine_preference(prefs)
+        self._log(f"✓ Ustawienia Ollama zapisane (model: {prefs['ollama_model']})")
+
+    def _on_save_lt_settings(self) -> None:
+        """Zapisuje URL i opcjonalny klucz LibreTranslate."""
+        from utils.api_key_store import set_api_key, save_engine_preference, get_engine_preference
+        prefs = get_engine_preference()
+        prefs["libretranslate_url"] = self._txt_lt_url.text().strip()
+        save_engine_preference(prefs)
+        set_api_key("libretranslate", self._txt_lt_key.text().strip())
+        self._log("✓ Ustawienia LibreTranslate zapisane")
+
+    def _cleanup_ollama_vram(self) -> None:
+        """
+        Zwalnia załadowane modele Ollamy z VRAM przy starcie aplikacji.
+
+        Ollama trzyma model w VRAM przez 5 minut po ostatnim użyciu.
+        Przy kolejnym uruchomieniu aplikacji model z poprzedniej sesji
+        może nadal zajmować kilka GB — ta metoda go zwalnia przez API.
+        """
+        import urllib.request, json
+
+        ollama_url = self._txt_ollama_url.text().strip() or "http://localhost:11434"
+
+        # Sprawdź jakie modele są aktualnie załadowane w VRAM
+        try:
+            resp = urllib.request.urlopen(f"{ollama_url}/api/ps", timeout=3)
+            data = json.loads(resp.read().decode())
+            loaded = [m["name"] for m in data.get("models", [])]
+        except Exception:
+            return  # Ollama nie działa lub błąd sieci — pomijamy
+
+        if not loaded:
+            return  # Nic załadowanego — VRAM jest już wolne
+
+        for model_name in loaded:
+            try:
+                payload = json.dumps({
+                    "model":      model_name,
+                    "keep_alive": 0,
+                    "prompt":     "",
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    url     = f"{ollama_url}/api/generate",
+                    data    = payload,
+                    headers = {"Content-Type": "application/json"},
+                    method  = "POST",
+                )
+                urllib.request.urlopen(req, timeout=10)
+                self._log(
+                    f'<span style="color:#aaffaa">'
+                    f"↩ VRAM oczyszczone: model '{model_name}' zwolniony z poprzedniej sesji"
+                    f"</span>"
+                )
+            except Exception:
+                pass  # Nie przerywamy startu aplikacji przy błędzie
+
+    def _on_free_vram(self) -> None:
+        """Otwiera okno menedżera pamięci GPU."""
+        from ui.vram_dialog import VramDialog
+        dlg = VramDialog(self)
+        dlg.exec()
+
     def _make_output_section(self) -> QGroupBox:
         grp = QGroupBox("Folder zapisu pliku wyjściowego")
         row = QHBoxLayout(grp)
@@ -533,7 +740,30 @@ class MainWindow(QMainWindow):
         # Ustal wybrane urządzenie: "auto", "cuda:0", "cuda:1", "cpu"
         device = self._selected_device()
 
+        # ── Buduj konfigurację silnika tłumaczenia ───────────────────────
+        engine_idx = self._combo_engine.currentIndex()
+        engine_id  = list(TRANSLATION_ENGINES.values())[engine_idx]
+        engine_cfg = EngineConfig(
+            engine_name        = engine_id,
+            api_key            = self._txt_lt_key.text().strip(),
+            libretranslate_url = self._txt_lt_url.text().strip(),
+            nllb_fast_mode     = self._chk_fast_mode.isChecked(),
+            device             = device,
+            ollama_url         = self._txt_ollama_url.text().strip() or "http://localhost:11434",
+            ollama_model       = self._combo_ollama_model.currentText().strip() or "qwen2.5:3b",
+        )
+        # Zapisz ostatnio użyte preferencje silnika
+        from utils.api_key_store import save_engine_preference
+        save_engine_preference({
+            "engine":              engine_id,
+            "nllb_fast":           engine_cfg.nllb_fast_mode,
+            "libretranslate_url":  engine_cfg.libretranslate_url,
+            "ollama_url":          engine_cfg.ollama_url,
+            "ollama_model":        engine_cfg.ollama_model,
+        })
+
         src_display = src_lang_name if src_lang_code else "Auto-detect"
+        engine_label = list(TRANSLATION_ENGINES.keys())[engine_idx]
         self._log("─" * 50)
         self._log(f"Start: <b>{Path(self._video_path).name}</b>")
         self._log(
@@ -544,6 +774,7 @@ class MainWindow(QMainWindow):
             f"Urządzenie: {device.upper()} | "
             f"Formaty: {', '.join(f.upper() for f in formats)}"
         )
+        self._log(f"Silnik tłumaczenia: {engine_label}")
 
         self._lock_ui()
 
@@ -556,6 +787,7 @@ class MainWindow(QMainWindow):
             device        = device,
             output_dir    = out_dir,
             formats       = formats,
+            engine_config = engine_cfg,
         )
         self._worker.progress_signal.connect(self._progress.setValue)
         self._worker.status_signal.connect(self._lbl_status.setText)
@@ -619,6 +851,8 @@ class MainWindow(QMainWindow):
         self._combo_model.setEnabled(False)
         self._combo_nllb.setEnabled(False)
         self._combo_device.setEnabled(False)
+        self._combo_engine.setEnabled(False)
+        self._chk_fast_mode.setEnabled(False)
         self._progress.setValue(0)
 
     def _unlock_ui(self) -> None:
@@ -630,3 +864,5 @@ class MainWindow(QMainWindow):
         self._combo_model.setEnabled(True)
         self._combo_nllb.setEnabled(True)
         self._combo_device.setEnabled(True)
+        self._combo_engine.setEnabled(True)
+        self._chk_fast_mode.setEnabled(True)
