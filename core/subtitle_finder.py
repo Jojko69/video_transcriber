@@ -165,11 +165,7 @@ class OpenSubtitlesFinder:
                 meta = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
-            raise RuntimeError(
-                f"Błąd API ({e.code}) przy pobieraniu linku.\n"
-                f"Możliwe przyczyny: przekroczono dzienny limit (5/dzień), "
-                f"nieprawidłowy klucz API.\n\nOdpowiedź: {body[:300]}"
-            ) from e
+            raise _parse_download_error(e.code, body) from e
 
         link      = meta.get("link")
         file_name = meta.get("file_name", "subtitles.srt")
@@ -323,6 +319,67 @@ def clean_filename(name: str) -> str:
     name = re.sub(r"\(\s*\)", "", name)                         # puste nawiasy → usuń
     name = re.sub(r"\s{2,}", " ", name).strip()                 # normalizuj spacje
     return name
+
+
+# ── Parsowanie błędów API ─────────────────────────────────────────────────────
+
+def _parse_download_error(http_code: int, body: str) -> RuntimeError:
+    """
+    Zamienia surowy błąd HTTP z /download na czytelny komunikat.
+
+    OpenSubtitles zwraca HTTP 406 gdy przekroczony jest dzienny limit pobrań.
+    Odpowiedź JSON zawiera pole 'reset_time' z godziną resetu limitu.
+    """
+    if http_code == 406:
+        # Spróbuj wyciągnąć czas resetu z ciała odpowiedzi
+        try:
+            data = json.loads(body)
+            reset_info = _format_reset_time(
+                data.get("reset_time") or data.get("reset_time_utc", "")
+            )
+        except (json.JSONDecodeError, Exception):
+            reset_info = ""
+
+        msg = (
+            "Przekroczono dzienny limit pobrań OpenSubtitles.\n\n"
+            "Konto darmowe pozwala na 5 pobrań dziennie.\n"
+            f"{reset_info}"
+            "\n\nMożesz:\n"
+            "  • Poczekać do resetu limitu i spróbować jutro\n"
+            "  • Skorzystać z transkrypcji Whisper zamiast gotowych napisów"
+        )
+        return RuntimeError(msg)
+
+    if http_code == 401:
+        return RuntimeError(
+            "Błąd autoryzacji (401) — sprawdź klucz API OpenSubtitles.\n"
+            "Klucz wpisz w sekcji 'Napisy zewnętrzne' i kliknij Zapisz."
+        )
+
+    return RuntimeError(
+        f"Błąd API OpenSubtitles ({http_code}).\n\nOdpowiedź: {body[:300]}"
+    )
+
+
+def _format_reset_time(reset_time_str: str) -> str:
+    """
+    Formatuje czas resetu limitu do czytelnej postaci w lokalnej strefie czasowej.
+
+    Przykład: "2025-04-13T00:00:00Z" → "Limit odnowi się: 13.04.2025 o 02:00 (czas lokalny)"
+    """
+    if not reset_time_str:
+        return "Limit odnawia się codziennie o północy czasu UTC."
+
+    try:
+        from datetime import datetime, timezone
+        # Obsłuż format ISO 8601 z 'Z' na końcu
+        dt_str = reset_time_str.replace("Z", "+00:00")
+        dt_utc = datetime.fromisoformat(dt_str)
+        # Konwertuj do czasu lokalnego
+        dt_local = dt_utc.astimezone()
+        return f"Limit odnowi się: {dt_local.strftime('%d.%m.%Y o %H:%M')} (czas lokalny)"
+    except Exception:
+        return f"Czas resetu: {reset_time_str}"
 
 
 # ── Dekodowanie bajtów SRT ────────────────────────────────────────────────────

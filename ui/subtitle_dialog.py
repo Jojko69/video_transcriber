@@ -91,6 +91,8 @@ class SubtitleDialog(QDialog):
         self.resize(900, 540)
         self.setModal(True)
 
+        self._lbl_remaining: QLabel | None = None  # licznik pobrań (aktualizowany)
+
         self._build_ui()
 
     # ─────────────────────────── budowanie UI ────────────────────────────────
@@ -100,10 +102,23 @@ class SubtitleDialog(QDialog):
         lay.setSpacing(10)
         lay.setContentsMargins(16, 16, 16, 16)
 
-        # Nagłówek
+        # Nagłówek — tytuł + licznik pobrań w jednym wierszu
+        hdr_row = QHBoxLayout()
+
         lbl = QLabel(f"Wyniki wyszukiwania dla: <b>{_shorten(self._video_stem)}</b>")
         lbl.setFont(QFont("Segoe UI", 10))
-        lay.addWidget(lbl)
+        hdr_row.addWidget(lbl, stretch=1)
+
+        self._lbl_remaining = QLabel("Limit pobrań: nieznany")
+        self._lbl_remaining.setStyleSheet("color: #888; font-size: 9px;")
+        self._lbl_remaining.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._lbl_remaining.setToolTip(
+            "Darmowe konto OpenSubtitles: 5 pobrań / dzień.\n"
+            "Wyszukiwanie jest nieograniczone — tylko pobieranie plików jest limitowane."
+        )
+        hdr_row.addWidget(self._lbl_remaining)
+
+        lay.addLayout(hdr_row)
 
         # Informacja o oznaczeniu 🎯
         has_hash = any(r.hash_match for r in self._results)
@@ -276,8 +291,15 @@ class SubtitleDialog(QDialog):
         btn.setEnabled(False)
         btn.setStyleSheet("QPushButton { color: #7ddd7d; }")
 
+        # Zaktualizuj licznik pobrań w nagłówku
+        self._update_remaining_label(remaining)
+
         # Odblokuj pozostałe przyciski (ten pozostaje wyłączony)
-        self._set_buttons_enabled(True)
+        if remaining is not None and int(remaining) <= 0:
+            # Limit wyczerpany — zablokuj wszystkie pozostałe przyciski
+            self._set_buttons_enabled(False)
+        else:
+            self._set_buttons_enabled(True)
         btn.setEnabled(False)
 
         remaining_info = (
@@ -291,9 +313,16 @@ class SubtitleDialog(QDialog):
 
     def _on_download_failed(self, msg: str, btn: QPushButton) -> None:
         """Wywoływane z wątku UI gdy pobieranie się nie powiedzie."""
-        QMessageBox.critical(self, "Błąd pobierania", msg)
         self._set_buttons_enabled(True)
         btn.setText("↓ Pobierz")
+
+        # Wykryj błąd limitu — specjalny tytuł i zablokuj przyciski
+        if "limit pobrań" in msg.lower() or "download limit" in msg.lower():
+            self._update_remaining_label(0)
+            self._set_buttons_enabled(False)
+            QMessageBox.warning(self, "Dzienny limit pobrań wyczerpany", msg)
+        else:
+            QMessageBox.critical(self, "Błąd pobierania", msg)
 
     def _handle_pl_download(self, save_path: str, remaining_info: str) -> None:
         """Po pobraniu polskich napisów — informuj, nie wymuszaj dalszego pipeline'u."""
@@ -324,6 +353,27 @@ class SubtitleDialog(QDialog):
         path = out_dir / f"{self._video_stem}_{lang}_downloaded.srt"
         path.write_text(content, encoding="utf-8-sig")
         return str(path)
+
+    def _update_remaining_label(self, remaining: object) -> None:
+        """Odświeża etykietę z liczbą pozostałych pobrań w nagłówku dialogu."""
+        if self._lbl_remaining is None:
+            return
+        try:
+            n = int(remaining)
+        except (TypeError, ValueError):
+            return
+
+        if n <= 0:
+            self._lbl_remaining.setText("⚠ Limit dzienny wyczerpany (0/5)")
+            self._lbl_remaining.setStyleSheet(
+                "color: #ff9966; font-size: 9px; font-weight: bold;"
+            )
+        elif n == 1:
+            self._lbl_remaining.setText(f"⚠ Pozostało pobrań: {n}/5")
+            self._lbl_remaining.setStyleSheet("color: #ffcc66; font-size: 9px;")
+        else:
+            self._lbl_remaining.setText(f"Pozostało pobrań: {n}/5")
+            self._lbl_remaining.setStyleSheet("color: #7ddd7d; font-size: 9px;")
 
     def _set_buttons_enabled(self, enabled: bool) -> None:
         """Włącza/wyłącza wszystkie przyciski pobierania (z wyjątkiem już pobranych)."""
