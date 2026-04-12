@@ -5,7 +5,8 @@ Specjalistyczne modele seq2seq dla konkretnych par językowych (~300 MB każdy).
 Dla typowych par jak EN→PL daje lepsze wyniki niż NLLB-200-600M.
 
 Modele HuggingFace: Helsinki-NLP/opus-mt-{src}-{tgt}
-Fallback:           Helsinki-NLP/opus-mt-tc-big-{src}-{tgt}
+Fallback OPUS:      Helsinki-NLP/opus-mt-tc-big-{src}-{tgt}
+Fallback silnik:    NLLB-200-600M (gdy żaden model OPUS nie jest dostępny)
 """
 from __future__ import annotations
 
@@ -19,7 +20,13 @@ BATCH_SIZE = 16
 
 
 class OpusEngine:
-    """Silnik OPUS-MT działający w pełni offline."""
+    """
+    Silnik OPUS-MT działający w pełni offline.
+
+    Jeśli żaden model OPUS-MT nie jest dostępny dla danej pary językowej
+    (brak pliku lokalnie + brak sieci / model nie istnieje), silnik
+    automatycznie przełącza się na NLLB-200-600M bez przerywania pracy.
+    """
 
     name = "OPUS-MT (offline)"
     requires_api_key = False
@@ -31,19 +38,25 @@ class OpusEngine:
         device: str,
         log_callback: Callable[[str], None],
     ) -> None:
-        self._source_iso = nllb_to_iso(source_lang)
-        self._target_iso = nllb_to_iso(target_lang)
-        self._device     = device
-        self._log        = log_callback
-        self._model      = None
-        self._tokenizer  = None
-        self._actual_dev = "cpu"
+        # Kody ISO potrzebne do budowania nazwy modelu OPUS
+        self._source_iso   = nllb_to_iso(source_lang)
+        self._target_iso   = nllb_to_iso(target_lang)
+        # Oryginalne kody NLLB przechowujemy na wypadek fallbacku do NLLB-200
+        self._source_nllb  = source_lang
+        self._target_nllb  = target_lang
+        self._device       = device
+        self._log          = log_callback
+        self._model        = None
+        self._tokenizer    = None
+        self._actual_dev   = "cpu"
         self._model_name: str | None = None
+        # Fallback do NLLB — ustawiany gdy żaden model OPUS nie jest dostępny
+        self._fallback     = None
 
     # ─────────────────────────── ładowanie ───────────────────────────────────
 
     def _candidate_names(self) -> list[str]:
-        """Zwraca listę nazw modeli do wypróbowania (od preferowanej)."""
+        """Zwraca listę nazw modeli OPUS do wypróbowania (od preferowanej)."""
         src, tgt = self._source_iso, self._target_iso
         return [
             f"Helsinki-NLP/opus-mt-{src}-{tgt}",
@@ -51,7 +64,10 @@ class OpusEngine:
         ]
 
     def _load(self) -> None:
-        """Ładuje model i tokenizer przy pierwszym wywołaniu translate_batch."""
+        """
+        Ładuje model OPUS-MT przy pierwszym wywołaniu translate_batch.
+        Gdy żaden model nie jest dostępny, inicjuje fallback do NLLB-200.
+        """
         try:
             from transformers import MarianMTModel, MarianTokenizer
         except ImportError as e:
@@ -68,25 +84,35 @@ class OpusEngine:
             f"{self._source_iso}→{self._target_iso}…"
         )
 
-        # Próbuj każdy wariant po kolei — najpierw lokalny cache, potem sieć
-        last_error: Exception | None = None
+        # Próbuj każdy wariant po kolei — najpierw lokalny cache, potem sieć.
+        # Łapiemy Exception zamiast OSError, bo HuggingFace w różnych wersjach
+        # może rzucać EnvironmentError, EntryNotFoundError, RepositoryNotFoundError
+        # itp. — wszystkie w ostatecznym rozrachunku są podklasami Exception.
+        errors: list[tuple[str, str]] = []
         for model_name in candidates:
             try:
                 self._tokenizer = MarianTokenizer.from_pretrained(model_name)
                 self._model_name = model_name
                 break
-            except OSError as e:
-                last_error = e
+            except Exception as e:
+                errors.append((model_name, str(e)))
                 continue
         else:
-            raise RuntimeError(
-                f"Nie znaleziono modelu OPUS-MT dla pary "
-                f"{self._source_iso}→{self._target_iso}.\n"
-                f"Sprawdzone: {', '.join(candidates)}\n"
-                "Użyj NLLB-200 (obsługuje 200+ języków) lub Ollamy.\n"
-                f"Szczegóły: {last_error}"
+            # Żaden model OPUS nie jest dostępny — uruchamiamy fallback do NLLB
+            details = "\n".join(
+                f"  • {name}:\n    {err}" for name, err in errors
             )
+            self._log(
+                f"⚠ OPUS-MT niedostępny dla pary {self._source_iso}→{self._target_iso}:\n"
+                f"{details}\n"
+                "  Możliwe przyczyny: brak internetu, firewall blokuje huggingface.co,\n"
+                "  lub para językowa nie ma dedykowanego modelu OPUS-MT.\n"
+                "  Automatycznie przełączam na NLLB-200-600M…"
+            )
+            self._init_nllb_fallback()
+            return
 
+        # Model znaleziony — ładuj właściwy model
         short = self._model_name.split("/")[-1]
         self._log(f"Ładowanie {short}…")
 
@@ -128,14 +154,32 @@ class OpusEngine:
             self._model = MarianMTModel.from_pretrained(
                 self._model_name, **load_kwargs
             )
-            self._log(f"OPUS-MT gotowy na CPU")
+            self._log("OPUS-MT gotowy na CPU")
+
+    def _init_nllb_fallback(self) -> None:
+        """Inicjuje silnik NLLB-200-600M jako fallback."""
+        from core.engines.nllb_engine import NLLBEngine
+        self._fallback = NLLBEngine(
+            source_lang  = self._source_nllb,
+            target_lang  = self._target_nllb,
+            device       = self._device,
+            fast_mode    = False,
+            log_callback = self._log,
+            # Zawsze 600M w trybie fallback — szybszy start
+            model_name   = "facebook/nllb-200-distilled-600M",
+        )
 
     # ─────────────────────────── tłumaczenie ─────────────────────────────────
 
     def translate_batch(self, texts: list[str]) -> list[str]:
         """Tłumaczy listę tekstów partiami po BATCH_SIZE elementów."""
-        if self._model is None:
+        # Załaduj przy pierwszym wywołaniu (może ustawić self._fallback)
+        if self._model is None and self._fallback is None:
             self._load()
+
+        # Jeśli OPUS nie był dostępny, używaj NLLB
+        if self._fallback is not None:
+            return self._fallback.translate_batch(texts)
 
         results = list(texts)
 
@@ -195,10 +239,10 @@ class OpusEngine:
     # ─────────────────────────── zwalnianie ──────────────────────────────────
 
     def is_available(self) -> bool:
-        return True  # OPUS-MT zawsze dostępny (modele pobierane przy pierwszym użyciu)
+        return True
 
     def unload(self) -> None:
-        """Zwalnia model z VRAM/RAM."""
+        """Zwalnia model z VRAM/RAM (i ewentualny fallback NLLB)."""
         try:
             import torch
             del self._model
@@ -210,3 +254,6 @@ class OpusEngine:
                 torch.cuda.empty_cache()
         except Exception:
             pass
+        if self._fallback is not None:
+            self._fallback.unload()
+            self._fallback = None
