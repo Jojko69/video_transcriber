@@ -113,13 +113,13 @@ class SubtitleDialog(QDialog):
             lay.addWidget(self._make_info_banner(
                 "🎯  Wyniki z 'dopasowanie' to napisy precyzyjnie dopasowane do "
                 "Twojego pliku wideo (wg hash). Są najbardziej wiarygodne.",
-                color="#1a2a3a", border="#3d6a9d", text="#7db3ff",
+                color="#1a2a3a", border="#3d6a9d", txt_color="#7db3ff",
             ))
         if has_pl:
             lay.addWidget(self._make_info_banner(
                 "✅  Znaleziono napisy polskie — możliwe, że tłumaczenie nie jest "
                 "potrzebne. Możesz je pobrać i od razu używać.",
-                color="#1a3a1a", border="#3d7a3d", text="#7ddd7d",
+                color="#1a3a1a", border="#3d7a3d", txt_color="#7ddd7d",
             ))
 
         lay.addWidget(self._make_table(), stretch=1)

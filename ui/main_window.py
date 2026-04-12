@@ -797,17 +797,20 @@ class MainWindow(QMainWindow):
 
         summary = "  |  ".join(parts)
         color = "#7ddd7d" if pl_count else "#7db3ff"
-        self._lbl_subtitle_status.setText(f"Znaleziono: {summary}   — kliknij '📋 Pokaż wyniki'")
+
+        # Gdy są polskie napisy — wyraźna informacja w statusie
+        if pl_count:
+            status_text = f"✅ Znaleziono napisy polskie! ({summary}) — kliknij '📋 Pokaż wyniki'"
+        else:
+            status_text = f"Znaleziono: {summary}   — kliknij '📋 Pokaż wyniki'"
+
+        self._lbl_subtitle_status.setText(status_text)
         self._lbl_subtitle_status.setStyleSheet(f"color: {color}; font-size: 10px;")
         self._btn_show_subtitles.setEnabled(True)
         self._log(
             f'<span style="color:{color}">🔍 Napisy: znaleziono {len(results)} wyników '
-            f'({summary})</span>'
+            f'({summary}) — kliknij Pokaz wyniki</span>'
         )
-
-        # Jeśli są polskie napisy — automatycznie otwórz dialog (użytkownik musi zobaczyć)
-        if pl_count:
-            self._on_show_subtitle_dialog()
 
     def _on_subtitle_search_error(self, msg: str) -> None:
         """Wywoływana gdy wyszukiwanie zakończy się błędem."""
