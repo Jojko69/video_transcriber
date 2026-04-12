@@ -1,12 +1,14 @@
 """
 Silnik tłumaczenia OPUS-MT (Helsinki-NLP).
 
-Specjalistyczne modele seq2seq dla konkretnych par językowych (~300 MB każdy).
-Dla typowych par jak EN→PL daje lepsze wyniki niż NLLB-200-600M.
+Specjalistyczne modele seq2seq dla konkretnych par językowych (~300–600 MB).
+Dla par jak EN→PL używa wielojęzycznego modelu en-sla z prefixem języka.
 
-Modele HuggingFace: Helsinki-NLP/opus-mt-{src}-{tgt}
-Fallback OPUS:      Helsinki-NLP/opus-mt-tc-big-{src}-{tgt}
-Fallback silnik:    NLLB-200-600M (gdy żaden model OPUS nie jest dostępny)
+Modele bezpośrednie (brak prefixu): en-de, en-fr, en-es, en-it, en-nl, en-pt, ...
+Modele grupowe (prefix >>lang<<):   en-sla (słowiańskie), en-gem (germańskie), ...
+
+Jeśli żaden model OPUS nie jest dostępny, silnik automatycznie
+przełącza się na NLLB-200-600M bez przerywania pracy.
 """
 from __future__ import annotations
 
@@ -18,14 +20,69 @@ from core.translation_engine import nllb_to_iso
 MAX_TOKENS = 512
 BATCH_SIZE = 16
 
+# ── Mapa modeli grupowych ─────────────────────────────────────────────────────
+# Format: (src_iso, tgt_iso) → (model_id, target_prefix | None)
+#   target_prefix = None  → model bezpośredni (jeden język docelowy, bez tagu)
+#   target_prefix = ">>X<<" → model wielojęzyczny, prefix doklejany do tekstu
+
+OPUS_PAIR_MAP: dict[tuple[str, str], tuple[str, str | None]] = {
+    # ── Angielski → języki słowiańskie (model en-sla, prefix >>lang<<) ─────
+    ("en", "pl"): ("Helsinki-NLP/opus-mt-en-sla", ">>pol<<"),
+    ("en", "ru"): ("Helsinki-NLP/opus-mt-en-sla", ">>rus<<"),
+    ("en", "uk"): ("Helsinki-NLP/opus-mt-en-sla", ">>ukr<<"),
+    ("en", "cs"): ("Helsinki-NLP/opus-mt-en-sla", ">>ces<<"),
+    ("en", "sk"): ("Helsinki-NLP/opus-mt-en-sla", ">>slk<<"),
+    ("en", "bg"): ("Helsinki-NLP/opus-mt-en-sla", ">>bul<<"),
+    ("en", "hr"): ("Helsinki-NLP/opus-mt-en-sla", ">>hrv<<"),
+    ("en", "sr"): ("Helsinki-NLP/opus-mt-en-sla", ">>srp_Cyrl<<"),
+    ("en", "sl"): ("Helsinki-NLP/opus-mt-en-sla", ">>slv<<"),
+    ("en", "mk"): ("Helsinki-NLP/opus-mt-en-sla", ">>mkd<<"),
+    ("en", "be"): ("Helsinki-NLP/opus-mt-en-sla", ">>bel<<"),
+    # ── Języki słowiańskie → angielski (model sla-en) ────────────────────────
+    ("pl", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+    ("ru", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+    ("uk", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+    ("cs", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+    ("sk", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+    ("bg", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+    ("hr", "en"): ("Helsinki-NLP/opus-mt-sla-en", None),
+}
+
+# Języki, dla których istnieje bezpośredni model Helsinki-NLP (próbowane automatycznie)
+# Format: nie ma tu prefixu — to pary z bezpośrednim modelem opus-mt-{src}-{tgt}
+OPUS_DIRECT_PAIRS: set[tuple[str, str]] = {
+    ("en", "de"), ("de", "en"),
+    ("en", "fr"), ("fr", "en"),
+    ("en", "es"), ("es", "en"),
+    ("en", "it"), ("it", "en"),
+    ("en", "nl"), ("nl", "en"),
+    ("en", "pt"), ("pt", "en"),
+    ("en", "sv"), ("sv", "en"),
+    ("en", "fi"), ("fi", "en"),
+    ("en", "da"), ("da", "en"),
+    ("en", "no"), ("no", "en"),
+    ("en", "tr"), ("tr", "en"),
+    ("en", "ar"), ("ar", "en"),
+    ("en", "zh"), ("zh", "en"),
+    ("en", "ja"), ("ja", "en"),
+    ("en", "ko"), ("ko", "en"),
+    ("en", "hu"), ("hu", "en"),
+    ("en", "ro"), ("ro", "en"),
+    ("en", "id"), ("id", "en"),
+    ("en", "he"), ("he", "en"),
+    ("en", "hi"), ("hi", "en"),
+    ("en", "vi"), ("vi", "en"),
+    ("en", "th"), ("th", "en"),
+}
+
 
 class OpusEngine:
     """
     Silnik OPUS-MT działający w pełni offline.
 
-    Jeśli żaden model OPUS-MT nie jest dostępny dla danej pary językowej
-    (brak pliku lokalnie + brak sieci / model nie istnieje), silnik
-    automatycznie przełącza się na NLLB-200-600M bez przerywania pracy.
+    Gdy model nie jest dostępny lokalnie, pobiera go automatycznie z HuggingFace
+    przy pierwszym użyciu (~300–600 MB). Jeśli pobieranie nie jest możliwe
+    (brak sieci, brak modelu dla pary), przełącza się na NLLB-200-600M.
     """
 
     name = "OPUS-MT (offline)"
@@ -38,30 +95,48 @@ class OpusEngine:
         device: str,
         log_callback: Callable[[str], None],
     ) -> None:
-        # Kody ISO potrzebne do budowania nazwy modelu OPUS
-        self._source_iso   = nllb_to_iso(source_lang)
-        self._target_iso   = nllb_to_iso(target_lang)
-        # Oryginalne kody NLLB przechowujemy na wypadek fallbacku do NLLB-200
-        self._source_nllb  = source_lang
-        self._target_nllb  = target_lang
-        self._device       = device
-        self._log          = log_callback
-        self._model        = None
-        self._tokenizer    = None
-        self._actual_dev   = "cpu"
+        self._source_iso  = nllb_to_iso(source_lang)
+        self._target_iso  = nllb_to_iso(target_lang)
+        # Oryginalne kody NLLB — potrzebne do inicjalizacji fallbacku NLLB-200
+        self._source_nllb = source_lang
+        self._target_nllb = target_lang
+        self._device      = device
+        self._log         = log_callback
+        self._model       = None
+        self._tokenizer   = None
+        self._actual_dev  = "cpu"
         self._model_name: str | None = None
-        # Fallback do NLLB — ustawiany gdy żaden model OPUS nie jest dostępny
-        self._fallback     = None
+        self._target_prefix: str | None = None  # np. ">>pol<<" dla en-sla
+        # Fallback do NLLB gdy żaden model OPUS nie jest dostępny
+        self._fallback    = None
+
+    # ─────────────────────────── dobór modelu ────────────────────────────────
+
+    def _resolve_candidates(self) -> list[tuple[str, str | None]]:
+        """
+        Zwraca listę kandydatów: [(model_id, prefix), ...].
+        Najpierw mapa par, potem auto-discovery bezpośrednich modeli.
+        """
+        src, tgt = self._source_iso, self._target_iso
+        candidates: list[tuple[str, str | None]] = []
+
+        # 1. Znany model z mapy (może być grupowy z prefixem)
+        if (src, tgt) in OPUS_PAIR_MAP:
+            candidates.append(OPUS_PAIR_MAP[(src, tgt)])
+
+        # 2. Bezpośredni model (brak prefixu) — próbuj zawsze jako fallback
+        direct = f"Helsinki-NLP/opus-mt-{src}-{tgt}"
+        if (direct, None) not in candidates:
+            candidates.append((direct, None))
+
+        # 3. Wariant tc-big (lepszy jakościowo, większy)
+        big = f"Helsinki-NLP/opus-mt-tc-big-{src}-{tgt}"
+        if (big, None) not in candidates:
+            candidates.append((big, None))
+
+        return candidates
 
     # ─────────────────────────── ładowanie ───────────────────────────────────
-
-    def _candidate_names(self) -> list[str]:
-        """Zwraca listę nazw modeli OPUS do wypróbowania (od preferowanej)."""
-        src, tgt = self._source_iso, self._target_iso
-        return [
-            f"Helsinki-NLP/opus-mt-{src}-{tgt}",
-            f"Helsinki-NLP/opus-mt-tc-big-{src}-{tgt}",
-        ]
 
     def _load(self) -> None:
         """
@@ -78,24 +153,27 @@ class OpusEngine:
 
         import torch
 
-        candidates = self._candidate_names()
+        candidates = self._resolve_candidates()
         self._log(
             f"Szukam modelu OPUS-MT dla pary "
             f"{self._source_iso}→{self._target_iso}…"
         )
 
-        # Próbuj każdy wariant po kolei — najpierw lokalny cache, potem sieć.
-        # Łapiemy Exception zamiast OSError, bo HuggingFace w różnych wersjach
-        # może rzucać EnvironmentError, EntryNotFoundError, RepositoryNotFoundError
-        # itp. — wszystkie w ostatecznym rozrachunku są podklasami Exception.
+        # Próbuj każdy kandydat — najpierw lokalny cache, potem sieć
         errors: list[tuple[str, str]] = []
-        for model_name in candidates:
+        for model_id, prefix in candidates:
             try:
-                self._tokenizer = MarianTokenizer.from_pretrained(model_name)
-                self._model_name = model_name
+                self._tokenizer = MarianTokenizer.from_pretrained(model_id)
+                self._model_name   = model_id
+                self._target_prefix = prefix
+                if prefix:
+                    self._log(
+                        f"Znaleziono model grupowy: {model_id.split('/')[-1]} "
+                        f"(prefix: {prefix})"
+                    )
                 break
             except Exception as e:
-                errors.append((model_name, str(e)))
+                errors.append((model_id, str(e)))
                 continue
         else:
             # Żaden model OPUS nie jest dostępny — uruchamiamy fallback do NLLB
@@ -103,16 +181,17 @@ class OpusEngine:
                 f"  • {name}:\n    {err}" for name, err in errors
             )
             self._log(
-                f"⚠ OPUS-MT niedostępny dla pary {self._source_iso}→{self._target_iso}:\n"
+                f"⚠ OPUS-MT niedostępny dla pary "
+                f"{self._source_iso}→{self._target_iso}:\n"
                 f"{details}\n"
-                "  Możliwe przyczyny: brak internetu, firewall blokuje huggingface.co,\n"
-                "  lub para językowa nie ma dedykowanego modelu OPUS-MT.\n"
+                "  Możliwe przyczyny: brak internetu lub firewall blokuje "
+                "huggingface.co\n"
                 "  Automatycznie przełączam na NLLB-200-600M…"
             )
             self._init_nllb_fallback()
             return
 
-        # Model znaleziony — ładuj właściwy model
+        # Model znaleziony — ładuj właściwy model wagami
         short = self._model_name.split("/")[-1]
         self._log(f"Ładowanie {short}…")
 
@@ -127,7 +206,7 @@ class OpusEngine:
                 self._device if self._device.startswith("cuda") else "cuda"
             )
 
-        # ── Załaduj model ─────────────────────────────────────────────────────
+        # ── Załaduj wagi modelu ───────────────────────────────────────────────
         load_kwargs: dict = {"low_cpu_mem_usage": True}
 
         if self._actual_dev != "cpu":
@@ -165,7 +244,6 @@ class OpusEngine:
             device       = self._device,
             fast_mode    = False,
             log_callback = self._log,
-            # Zawsze 600M w trybie fallback — szybszy start
             model_name   = "facebook/nllb-200-distilled-600M",
         )
 
@@ -173,11 +251,10 @@ class OpusEngine:
 
     def translate_batch(self, texts: list[str]) -> list[str]:
         """Tłumaczy listę tekstów partiami po BATCH_SIZE elementów."""
-        # Załaduj przy pierwszym wywołaniu (może ustawić self._fallback)
         if self._model is None and self._fallback is None:
             self._load()
 
-        # Jeśli OPUS nie był dostępny, używaj NLLB
+        # Jeśli OPUS nie był dostępny, deleguj do NLLB
         if self._fallback is not None:
             return self._fallback.translate_batch(texts)
 
@@ -204,16 +281,20 @@ class OpusEngine:
                         results[batch_start + li] = self._run_model([raw])[0]
                     except Exception as single_exc:
                         self._log(
-                            f"⚠ Nie udało się przetłumaczyć fragmentu: {single_exc}\n"
+                            f"⚠ Nie udało się przetłumaczyć fragmentu: "
+                            f"{single_exc}\n"
                             f"   Tekst źródłowy: {raw[:80]!r}"
                         )
-                        # zostaw oryginał
 
         return results
 
     def _run_model(self, texts: list[str]) -> list[str]:
         """Niskopoziomowe wywołanie modelu dla niepustej listy tekstów."""
         import torch
+
+        # Dla modeli wielojęzycznych doklejamy prefix języka docelowego
+        if self._target_prefix:
+            texts = [f"{self._target_prefix} {t}" for t in texts]
 
         inputs = self._tokenizer(
             texts,
