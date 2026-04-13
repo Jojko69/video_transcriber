@@ -21,7 +21,7 @@ Każdy plik wejściowy daje dwa pliki wyjściowe: oryginał w języku źródłow
 | Składnik | Minimum | Zalecane |
 |---|---|---|
 | System operacyjny | Windows 10/11, Linux, macOS | Windows 11 |
-| Python | 3.10 | **3.12** |
+| Python | 3.10 | **3.13** |
 | RAM | 8 GB | 16 GB |
 | VRAM (GPU) | 4 GB | **8 GB** (NVIDIA RTX) |
 | Dysk | 15 GB wolnego miejsca | 20 GB |
@@ -33,7 +33,7 @@ Każdy plik wejściowy daje dwa pliki wyjściowe: oryginał w języku źródłow
 
 ## Silniki tłumaczenia
 
-Aplikacja obsługuje trzy silniki — wybierasz w interfejsie przed startem:
+Aplikacja obsługuje pięć silników — wybierasz w interfejsie przed startem:
 
 ### 1. Ollama — lokalny LLM (zalecany)
 
@@ -57,7 +57,26 @@ Aplikacja automatycznie pobierze model jeśli nie jest jeszcze ściągnięty.
 Model Meta AI do tłumaczenia maszynowego. Działa w 100% offline po pobraniu modeli (~3 GB).
 Niższa jakość niż LLM, ale szybszy na słabym sprzęcie.
 
-### 3. LibreTranslate (online)
+### 3. OPUS-MT — Helsinki-NLP (offline, bez klucza)
+
+Specjalistyczne modele seq2seq dla konkretnych par językowych (~300–600 MB na parę).
+Działa offline po pobraniu modelu z HuggingFace. Obsługuje wiele par językowych
+(języki słowiańskie, germańskie, romańskie i inne). Jeśli model dla danej pary
+nie jest dostępny, automatycznie przełącza się na NLLB-200.
+
+### 4. DeepL (online, klucz API)
+
+Jeden z najlepszych dostępnych translatorów — jakość często przewyższa Google Translate.
+Wymaga darmowego klucza API (500 000 znaków/miesiąc w planie Free).
+
+**Jak uzyskać darmowy klucz:**
+1. Wejdź na [deepl.com/pro](https://www.deepl.com/en/pro/change-plan#developer)
+2. Wybierz plan **DeepL API Free**
+3. Zarejestruj się — klucz pojawi się w panelu konta (kończy się na `:fx`)
+
+Obsługuje ~30 języków. Nie obsługuje m.in. ukraińskiego i chorwackiego.
+
+### 5. LibreTranslate (online)
 
 Tłumaczenie przez publiczne API LibreTranslate. Wymaga internetu, nie wymaga klucza API.
 Opcjonalnie można podać własną instancję (self-hosted).
@@ -66,14 +85,14 @@ Opcjonalnie można podać własną instancję (self-hosted).
 
 ## Instalacja
 
-### Krok 1 — Python 3.12
+### Krok 1 — Python 3.13
 
-Pobierz i zainstaluj Python 3.12 ze strony [python.org](https://www.python.org/downloads/).
+Pobierz i zainstaluj Python 3.13 ze strony [python.org](https://www.python.org/downloads/).
 Podczas instalacji zaznacz opcję **"Add Python to PATH"**.
 
 Sprawdź instalację:
 ```
-py -3.12 --version
+py -3.13 --version
 ```
 
 ### Krok 2 — ffmpeg
@@ -96,7 +115,7 @@ sudo apt install ffmpeg
 brew install ffmpeg
 ```
 
-### Krok 3 — środowisko Python (tylko Windows)
+### Krok 3 — środowisko Python 3.13 (tylko Windows)
 
 Uruchom jednorazowo skrypt konfiguracyjny, który tworzy wirtualne środowisko
 z PyTorchem i CUDA:
@@ -106,14 +125,24 @@ setup.bat
 ```
 
 Skrypt automatycznie:
-- tworzy środowisko `venv312` z Pythonem 3.12
+- tworzy środowisko `venv313` z Pythonem 3.13
 - instaluje PyTorch z obsługą CUDA 12.1
 - instaluje wszystkie pozostałe zależności
 - weryfikuje dostępność GPU
 
 > Na **Linux/macOS** zamiast `setup.bat` użyj `setup.sh`.
 
-### Krok 4 — Ollama (opcjonalnie, dla silnika LLM)
+### Krok 4 — DeepL (opcjonalnie, dla silnika DeepL)
+
+Jeśli chcesz używać tłumaczenia przez DeepL, zainstaluj bibliotekę kliencką:
+
+```
+pip install deepl
+```
+
+Następnie wpisz klucz API w ustawieniach aplikacji (sekcja DeepL w interfejsie).
+
+### Krok 5 — Ollama (opcjonalnie, dla silnika LLM)
 
 Jeśli chcesz używać tłumaczenia przez lokalny LLM (zalecane):
 
@@ -129,6 +158,12 @@ ollama pull qwen2.5:3b
 ```
 ollama list
 ```
+
+> **Uwaga:** Skrypt `setup.bat` nie instaluje biblioteki `deepl` ani `requests`.
+> Jeśli planujesz używać silnika DeepL lub LibreTranslate, zainstaluj je ręcznie:
+> ```
+> pip install deepl requests
+> ```
 
 ---
 
@@ -187,6 +222,8 @@ video_transcriber/
 │   └── engines/
 │       ├── ollama_engine.py   # silnik Ollama (lokalny LLM)
 │       ├── nllb_engine.py     # silnik NLLB-200 (offline)
+│       ├── opus_engine.py     # silnik OPUS-MT Helsinki-NLP (offline)
+│       ├── deepl_engine.py    # silnik DeepL (online, klucz API)
 │       └── libretranslate.py  # silnik LibreTranslate (online)
 ├── ui/
 │   ├── main_window.py         # główne okno aplikacji
@@ -221,7 +258,20 @@ video_transcriber/
 
 ## Obsługiwane formaty wideo
 
-`.avi` `.mkv` `.mp4` `.mov` `.wmv` — i każdy inny format obsługiwany przez ffmpeg.
+`.avi` `.mkv` `.mp4` `.mov` `.wmv` `.flv` `.webm` — i każdy inny format obsługiwany przez ffmpeg.
+
+### Format audio pośredniego
+
+ffmpeg konwertuje ścieżkę dźwiękową do tymczasowego pliku WAV przed transkrypcją.
+Parametry wymagane przez Whisper:
+
+| Parametr | Wartość |
+|---|---|
+| Kodek | PCM 16-bit signed little-endian (`pcm_s16le`) |
+| Częstotliwość próbkowania | 16 000 Hz |
+| Kanały | Mono (1) |
+
+Plik tymczasowy jest automatycznie usuwany po zakończeniu transkrypcji.
 
 ## Obsługiwane języki
 

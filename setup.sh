@@ -24,7 +24,7 @@ echo "System: $OS ($ARCH)"
 
 # ── Sprawdź Python 3.10+ ─────────────────────────────────────────────────────
 PYTHON_CMD=""
-for cmd in python3.12 python3.11 python3.10 python3; do
+for cmd in python3.13 python3.12 python3.11 python3.10 python3; do
     if command -v "$cmd" &>/dev/null; then
         VER="$($cmd --version 2>&1 | awk '{print $2}')"
         MAJOR=$(echo "$VER" | cut -d. -f1)
@@ -41,11 +41,11 @@ if [ -z "$PYTHON_CMD" ]; then
     echo ""
     echo "[BŁĄD] Nie znaleziono Pythona 3.10+."
     if [ "$OS" = "Darwin" ]; then
-        echo "Zainstaluj przez Homebrew:  brew install python@3.12"
+        echo "Zainstaluj przez Homebrew:  brew install python@3.13"
         echo "lub pobierz z:              https://www.python.org/downloads/"
     else
-        echo "Zainstaluj: sudo apt install python3.12  (Ubuntu/Debian)"
-        echo "            sudo dnf install python3.12  (Fedora)"
+        echo "Zainstaluj: sudo apt install python3.13  (Ubuntu/Debian)"
+        echo "            sudo dnf install python3.13  (Fedora)"
     fi
     exit 1
 fi

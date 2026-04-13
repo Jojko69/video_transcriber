@@ -1,6 +1,6 @@
 @echo off
 :: VideoTranscriber — launcher z GPU (Python 3.12 + CUDA)
-:: Uruchamia aplikację w środowisku venv312 z obsługą RTX 3060 Ti
+:: Uruchamia aplikację w środowisku venv312
 
 set "SCRIPT_DIR=%~dp0"
 set "VENV=%SCRIPT_DIR%venv312"
