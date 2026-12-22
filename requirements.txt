@@ -13,7 +13,7 @@ accelerate>=0.24.0
 
 # ── GUI ───────────────────────────────────────────────────────────────────────
 PyQt6>=6.6.0
-pyqtdarktheme>=2.1.0
+pyqtdarktheme>=0.1.7
 
 # ── Tłumaczenie online ────────────────────────────────────────────────────────
 # requests jest już zależnością transformers, ale wymieniamy explicite
