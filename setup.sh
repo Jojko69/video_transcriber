@@ -115,7 +115,7 @@ fi
 echo ""
 echo "[3/3] Instalacja pozostałych zależności..."
 "$PIP" install PyQt6 pyqtdarktheme openai-whisper transformers \
-               sentencepiece sacremoses accelerate numpy -q
+               sentencepiece sacremoses accelerate numpy deepl -q
 
 # ── Weryfikacja ───────────────────────────────────────────────────────────────
 echo ""

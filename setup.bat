@@ -43,7 +43,7 @@ if errorlevel 1 (
 :: Zainstaluj pozostale zaleznosci
 echo.
 echo [3/4] Instalacja pozostalych zaleznosci...
-"%PIP%" install PyQt6 pyqtdarktheme openai-whisper transformers sentencepiece sacremoses accelerate numpy -q
+"%PIP%" install PyQt6 pyqtdarktheme openai-whisper transformers sentencepiece sacremoses accelerate numpy deepl -q
 if errorlevel 1 ( echo [BLAD] Instalacja zaleznosci nie powiodla sie. & pause & exit /b 1 )
 
 :: Weryfikacja CUDA
